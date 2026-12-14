@@ -14,9 +14,10 @@ WITH
     UNION
     SELECT DISTINCT upid FROM heap_graph_object
   ),
-  java_final_ts AS MATERIALIZED (
+  java_ts_bounds AS MATERIALIZED (
     SELECT
       upid,
+      MIN(graph_sample_ts) AS startup_ts,
       MAX(graph_sample_ts) AS final_ts
     FROM heap_graph_object
     GROUP BY upid
@@ -42,8 +43,8 @@ WITH
           ELSE 0
         END) AS has_renderer_java
     FROM heap_graph_object o
-    JOIN java_final_ts jft
-      ON o.upid = jft.upid AND o.graph_sample_ts = jft.final_ts
+    JOIN java_ts_bounds jtb
+      ON o.upid = jtb.upid AND o.graph_sample_ts = jtb.final_ts
     JOIN heap_graph_class c
       ON o.type_id = c.id
     WHERE NOT (c.name GLOB 'java.lang.Class<*>')
@@ -105,7 +106,8 @@ WITH
   ),
   -- Native heap (android.heapprofd): Perfetto stores delta sizes/counts per dump ts.
   -- Summing across all ts <= MAX(ts) yields cumulative unreleased allocations at the final
-  -- (post-destroy) dump; summing at MIN(ts) yields the initial (post-startup) baseline.
+  -- (post-destroy) dump; summing at MIN(ts) yields the initial (post-app-startup, pre-WebView)
+  -- baseline.
   heapprofd_bounds AS (
     SELECT
       upid,
@@ -264,7 +266,22 @@ WITH
     LEFT JOIN callsite_subsystem cs
       ON fc.callsite_id = cs.callsite_id
   ),
-  -- Java heap (android.java_hprof): inspect the final (post-destroy) snapshot per process.
+  -- Java heap (android.java_hprof): compare the initial (post-app-startup, pre-WebView)
+  -- snapshot at MIN(graph_sample_ts) against the final (post-destroy) snapshot at
+  -- MAX(graph_sample_ts) per process.
+  java_startup_by_role AS MATERIALIZED (
+    SELECT
+      pr.process_role,
+      SUM(o.self_size) AS java_bytes,
+      MIN(IIF(jtb.final_ts > jtb.startup_ts, 1, 0)) AS has_baseline
+    FROM heap_graph_object o
+    JOIN java_ts_bounds jtb
+      ON o.upid = jtb.upid AND o.graph_sample_ts = jtb.startup_ts
+    JOIN process_roles pr
+      ON o.upid = pr.upid
+    WHERE o.reachable != 0
+    GROUP BY pr.process_role
+  ),
   java_final_by_role AS MATERIALIZED (
     SELECT
       pr.process_role,
@@ -291,8 +308,8 @@ WITH
           ELSE 0
         END) AS aw_contents_count
     FROM heap_graph_object o
-    JOIN java_final_ts jft
-      ON o.upid = jft.upid AND o.graph_sample_ts = jft.final_ts
+    JOIN java_ts_bounds jtb
+      ON o.upid = jtb.upid AND o.graph_sample_ts = jtb.final_ts
     JOIN heap_graph_class c
       ON o.type_id = c.id
     JOIN process_roles pr
@@ -364,6 +381,15 @@ SELECT
   -- Java Heap (android.java_hprof) — Post-Destroy
   CAST(COALESCE((SELECT java_bytes FROM java_final_by_role WHERE process_role = 'browser'), 0) AS INTEGER) AS java_retained_browser_bytes,
   CAST(COALESCE((SELECT java_count FROM java_final_by_role WHERE process_role = 'browser'), 0) AS INTEGER) AS java_retained_browser_count,
+  IIF(
+    COALESCE((SELECT has_baseline FROM java_startup_by_role WHERE process_role = 'browser'), 0) = 1,
+    CAST(
+      COALESCE((SELECT java_bytes FROM java_final_by_role WHERE process_role = 'browser'), 0)
+      - COALESCE((SELECT java_bytes FROM java_startup_by_role WHERE process_role = 'browser'), 0)
+      AS INTEGER
+    ),
+    NULL
+  ) AS java_post_startup_retained_browser_bytes,
   CAST(COALESCE((SELECT native_alloc_bytes FROM java_final_by_role WHERE process_role = 'browser'), 0) AS INTEGER) AS java_retained_browser_native_alloc_bytes,
   CAST(COALESCE((SELECT chromium_bytes FROM java_final_by_role WHERE process_role = 'browser'), 0) AS INTEGER) AS java_retained_browser_chromium_bytes,
   CAST(COALESCE((SELECT aw_contents_count FROM java_final_by_role WHERE process_role = 'browser'), 0) AS INTEGER) AS java_retained_browser_aw_contents_count,
