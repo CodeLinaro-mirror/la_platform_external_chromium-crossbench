@@ -369,7 +369,10 @@ class BenchmarkSubcommand(CrossbenchSubcommand):
       dest="secrets",
       type=Secrets.parse,
       default=Secrets(),
-      help="Path to file containing login secrets",
+      help=(
+        "Path or URI (gcp-secret://<project>/<name>, gs://<bucket>/<object>) "
+        "containing login secrets"
+      ),
     )
 
     browser_group.add_argument(

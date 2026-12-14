@@ -3,12 +3,14 @@
 # found in the LICENSE file.
 
 import argparse
+import base64
 import dataclasses
 import json
 import re
 import unittest
 from unittest import mock
 
+import google.api_core.exceptions as gcloud_exceptions
 import hjson
 from google.auth import exceptions as google_auth_exceptions
 
@@ -835,6 +837,99 @@ class AiSecretsTestCase(unittest.TestCase):
       # Intentionally mutating frozen dataclass field to test immutability.
       # pyrefly: ignore[read-only]
       secret.api_key = "mutated-key"
+
+
+class SecretsUrlTestCase(unittest.TestCase):
+  @mock.patch("crossbench.cli.config.secrets.build")
+  def test_parse_gcp_secret_default_latest(
+    self, mock_build: mock.MagicMock
+  ) -> None:
+    payload = b'{\n  bond: "bond@my-project.iam.gserviceaccount.com"\n}\n'
+    secrets_api = mock_build.return_value.projects.return_value.secrets
+    mock_access = secrets_api.return_value.versions.return_value.access
+    mock_access.return_value.execute.return_value = {
+      "payload": {"data": base64.b64encode(payload).decode("ascii")}
+    }
+
+    parsed = Secrets.parse("gcp-secret://my-project/my-secret")
+
+    self.assertEqual(
+      parsed.bond,
+      ImpersonatedServiceAccount(
+        service_account_email="bond@my-project.iam.gserviceaccount.com"
+      ),
+    )
+    mock_build.assert_called_once_with("secretmanager", "v1")
+    mock_access.assert_called_once_with(
+      name="projects/my-project/secrets/my-secret/versions/latest"
+    )
+
+  @mock.patch("crossbench.cli.config.secrets.build")
+  def test_parse_gcp_secret_explicit_version(
+    self, mock_build: mock.MagicMock
+  ) -> None:
+    secrets_api = mock_build.return_value.projects.return_value.secrets
+    mock_access = secrets_api.return_value.versions.return_value.access
+    mock_access.return_value.execute.return_value = {
+      "payload": {"data": base64.b64encode(b'{"ai": "k"}').decode("ascii")}
+    }
+
+    parsed = Secrets.parse("gcp-secret://my-project/my-secret/3")
+
+    self.assertEqual(parsed.ai, AiSecrets(api_key="k"))
+    mock_access.assert_called_once_with(
+      name="projects/my-project/secrets/my-secret/versions/3"
+    )
+
+  def test_parse_invalid_urls(self) -> None:
+    for bad_url in (
+      "gcp-secret://my-project",
+      "gcp-secret://my-project/",
+      "gcp-secret://my-project/my-secret/3/extra",
+      "https://example.com/secrets.json",
+    ):
+      with self.subTest(bad_url=bad_url):
+        with self.assertRaises(argparse.ArgumentTypeError):
+          Secrets.parse(bad_url)
+
+  @mock.patch("crossbench.cli.config.secrets.build")
+  def test_parse_gcp_secret_fetch_error_raises(
+    self, mock_build: mock.MagicMock
+  ) -> None:
+    mock_build.side_effect = google_auth_exceptions.DefaultCredentialsError(
+      "no adc"
+    )
+    with self.assertRaisesRegex(
+      argparse.ArgumentTypeError, "Failed to fetch secrets.*no adc"
+    ):
+      Secrets.parse("gcp-secret://my-project/my-secret")
+
+  @mock.patch("crossbench.cli.config.secrets.plt.PLATFORM.get_gcs_blob")
+  def test_parse_gcs_secret_success(
+    self, mock_get_blob: mock.MagicMock
+  ) -> None:
+    blob = mock.MagicMock()
+    blob.download_as_text.return_value = '{"ai": "gcs-api-key"}'
+    mock_get_blob.return_value = blob
+
+    parsed = Secrets.parse("gs://my-bucket/path/secrets.hjson")
+
+    self.assertEqual(parsed.ai, AiSecrets(api_key="gcs-api-key"))
+    mock_get_blob.assert_called_once_with("gs://my-bucket/path/secrets.hjson")
+    blob.download_as_text.assert_called_once_with(encoding="utf-8")
+
+  @mock.patch("crossbench.cli.config.secrets.plt.PLATFORM.get_gcs_blob")
+  def test_parse_gcs_secret_fetch_error_raises(
+    self, mock_get_blob: mock.MagicMock
+  ) -> None:
+    blob = mock.MagicMock()
+    blob.download_as_text.side_effect = gcloud_exceptions.Forbidden("denied")
+    mock_get_blob.return_value = blob
+
+    with self.assertRaisesRegex(
+      argparse.ArgumentTypeError, "Failed to fetch secrets.*denied"
+    ):
+      Secrets.parse("gs://my-bucket/secrets.hjson")
 
 
 if __name__ == "__main__":

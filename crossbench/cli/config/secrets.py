@@ -4,26 +4,58 @@
 
 import abc
 import argparse
+import base64
 import dataclasses
 import secrets
 import warnings
 from typing import TYPE_CHECKING, ClassVar, Final, Self, cast, override
 
+import google.api_core.exceptions as gcloud_exceptions
 import google.auth
 from google.auth import exceptions as google_auth_exceptions
 from google.auth import impersonated_credentials
 from google.oauth2 import service_account
+from googleapiclient import errors as googleapiclient_errors
+from googleapiclient.discovery import build
 
+from crossbench import plt
 from crossbench.config import ConfigObject, ConfigParser
 from crossbench.parse import NumberParser, ObjectParser, PathParser
 
 if TYPE_CHECKING:
   from collections.abc import Sequence
+  from urllib import parse as urlparse
 
   from google.auth import credentials as google_auth_credentials
 
   from crossbench import path as pth
   from crossbench.types import JsonDict
+
+
+_CLOUD_PLATFORM_SCOPE: Final[str] = (
+  "https://www.googleapis.com/auth/cloud-platform"
+)
+
+
+def _fetch_gcp_secret(url: urlparse.ParseResult) -> str:
+  parts = [p for p in url.path.strip("/").split("/") if p]
+  if len(parts) not in (1, 2):
+    raise argparse.ArgumentTypeError(
+      "Expected gcp-secret://<project>/<secret>[/<version>], "
+      f"got: {url.geturl()}"
+    )
+  secret_name = parts[0]
+  version = parts[1] if len(parts) == 2 else "latest"
+  resource_name = (
+    f"projects/{url.netloc}/secrets/{secret_name}/versions/{version}"
+  )
+  with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", module=r"google\.auth\._default")
+    service = build("secretmanager", "v1")
+  response = (
+    service.projects().secrets().versions().access(name=resource_name).execute()
+  )
+  return base64.b64decode(response["payload"]["data"]).decode("utf-8")
 
 
 class SecretsMergeError(ValueError):
@@ -37,6 +69,8 @@ class SecretsMergeError(ValueError):
 @dataclasses.dataclass(frozen=True)
 class Secrets(ConfigObject):
   """A set of predefined secrets for common logins."""
+
+  VALID_SCHEMES: ClassVar[tuple[str, ...]] = ("gcp-secret", "gs")
 
   google: UsernamePassword | None = None
   bond: GoogleServiceAccount | None = None
@@ -62,6 +96,31 @@ class Secrets(ConfigObject):
   @override
   def parse_str(cls, value: str) -> Self:
     raise NotImplementedError("Cannot create secrets from string")
+
+  @classmethod
+  @override
+  def parse_url(cls, url: urlparse.ParseResult, **kwargs) -> Self:
+    try:
+      if url.scheme == "gcp-secret":
+        raw_text = _fetch_gcp_secret(url)
+      elif url.scheme == "gs":
+        raw_text = plt.PLATFORM.get_gcs_blob(url.geturl()).download_as_text(
+          encoding="utf-8"
+        )
+      else:
+        raise argparse.ArgumentTypeError(
+          f"Unsupported secrets URL scheme: {url.geturl()}"
+        )
+    except (
+      gcloud_exceptions.GoogleAPICallError,
+      google_auth_exceptions.GoogleAuthError,
+      googleapiclient_errors.HttpError,
+      OSError,
+    ) as e:
+      raise argparse.ArgumentTypeError(
+        f"Failed to fetch secrets from {url.geturl()}: {e}"
+      ) from e
+    return cls.parse(raw_text, **kwargs)
 
   def merge(self, fallback: Secrets, strict: bool = False) -> Self:
     return type(self)(
@@ -281,9 +340,6 @@ class GoogleUsernamePassword(CycledUsernamePassword):
 
 _DEFAULT_IMPERSONATION_LIFETIME_SECS: Final[int] = 3600
 _MAX_IMPERSONATION_LIFETIME_SECS: Final[int] = 43200
-_CLOUD_PLATFORM_SCOPE: Final[str] = (
-  "https://www.googleapis.com/auth/cloud-platform"
-)
 
 
 class GoogleServiceAccount(Secret, abc.ABC):
