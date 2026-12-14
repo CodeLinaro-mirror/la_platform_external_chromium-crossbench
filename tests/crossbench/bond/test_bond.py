@@ -2,14 +2,21 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import datetime as dt
 import unittest
+from unittest import mock
+
+from google.auth.credentials import TokenState
 
 from crossbench.bond.bond import (
   MAS_ONEPLATFORM_URL,
   MESI_APIARY_URL,
+  SCOPE,
   AddBotsConfig,
+  BondClient,
   MeetLayout,
 )
+from crossbench.cli.config.secrets import GoogleServiceAccount
 from tests import test_helper
 
 
@@ -89,6 +96,38 @@ class AddBotsConfigTestCase(unittest.TestCase):
         },
         "bot_type": "MEETINGS",
       },
+    )
+
+
+class BondClientTestCase(unittest.TestCase):
+  @mock.patch("crossbench.bond.bond.url_helper.post")
+  def test_create_meeting_uses_secret_credentials(
+    self,
+    mock_post: mock.MagicMock,
+  ) -> None:
+    mock_creds = mock.MagicMock()
+    mock_creds.token_state = TokenState.STALE
+    mock_creds.token = "test-token"
+
+    mock_secret = mock.MagicMock(spec=GoogleServiceAccount)
+    mock_secret.create_credentials.return_value = mock_creds
+
+    mock_response = mock.MagicMock()
+    mock_response.json.return_value = {
+      "conference": {"conferenceCode": "abc-defg-hij"}
+    }
+    mock_post.return_value = mock_response
+
+    client = BondClient(mock_secret)
+    code = client.create_meeting(timeout=dt.timedelta(seconds=30))
+
+    self.assertEqual(code, "abc-defg-hij")
+    mock_secret.create_credentials.assert_called_once_with(scopes=[SCOPE])
+    mock_creds.refresh.assert_called_once()
+    mock_post.assert_called_once()
+    self.assertEqual(
+      mock_post.call_args.kwargs["headers"],
+      {"Authorization": "Bearer test-token"},
     )
 
 

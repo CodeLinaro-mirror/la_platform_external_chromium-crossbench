@@ -7,14 +7,18 @@ import dataclasses
 import json
 import re
 import unittest
+from unittest import mock
 
 import hjson
+from google.auth import exceptions as google_auth_exceptions
 
 from crossbench.cli.config.secrets import (
   AiSecrets,
   CycledUsernamePassword,
+  GoogleServiceAccount,
   GoogleUsernamePassword,
   GoogleWorkspaceSecrets,
+  ImpersonatedServiceAccount,
   Secrets,
   SecretsMergeError,
   ServiceAccount,
@@ -123,7 +127,7 @@ class SecretsConfigTestCase(BaseConfigTestCase):
     self.assertEqual(
       secrets.google_workspace,
       GoogleWorkspaceSecrets(
-        service_account_key=ServiceAccount(
+        service_account=ServiceAccount(
           type="service_account",
           project_id="my-project",
           private_key_id="0BADC0DE",
@@ -141,6 +145,111 @@ class SecretsConfigTestCase(BaseConfigTestCase):
     )
     self.assertIsNotNone(secrets.google_workspace)
     self.assertFalse(secrets.google_workspace.is_interactive)
+
+  def test_parse_bond_impersonated(self) -> None:
+    email = "bond@my-project.iam.gserviceaccount.com"
+    expected = ImpersonatedServiceAccount(service_account_email=email)
+
+    for config in (
+      {
+        "bond": {
+          "type": "impersonated_service_account",
+          "service_account_email": email,
+        }
+      },
+      {"bond": {"service_account_email": email}},
+      {"bond": {"email": email}},
+      {"bond": {"target_principal": email}},
+      {"bond": email},
+    ):
+      with self.subTest(config=config):
+        secrets = Secrets.parse(config)
+        self.assertEqual(secrets.bond, expected)
+        self.assertIsNotNone(secrets.bond)
+        self.assertFalse(secrets.bond.is_interactive)
+
+    custom_lifetime = Secrets.parse(
+      {
+        "bond": {
+          "type": "impersonated_service_account",
+          "service_account_email": email,
+          "lifetime": 1800,
+        }
+      }
+    )
+    self.assertEqual(
+      custom_lifetime.bond,
+      ImpersonatedServiceAccount(service_account_email=email, lifetime=1800),
+    )
+
+  def test_parse_bond_from_file(self) -> None:
+    email = "bond@my-project.iam.gserviceaccount.com"
+    impersonated_file = self.out_dir / "bond_impersonated.json"
+    self.fs.create_file(
+      impersonated_file,
+      contents=json.dumps(
+        {
+          "type": "impersonated_service_account",
+          "service_account_email": email,
+        }
+      ),
+    )
+    secrets = Secrets.parse({"bond": str(impersonated_file)})
+    self.assertEqual(
+      secrets.bond, ImpersonatedServiceAccount(service_account_email=email)
+    )
+
+    missing_file = self.out_dir / "missing_bond.json"
+    with self.assertRaises(argparse.ArgumentTypeError):
+      Secrets.parse({"bond": str(missing_file)})
+
+  def test_parse_google_workspace_impersonated(self) -> None:
+    email = "workspace@my-project.iam.gserviceaccount.com"
+    expected = GoogleWorkspaceSecrets(
+      service_account=ImpersonatedServiceAccount(service_account_email=email),
+      shared_drive_id="my-shared-drive-id",
+    )
+
+    for config in (
+      {
+        "google_workspace": {
+          "service_account_email": email,
+          "shared_drive_id": "my-shared-drive-id",
+        }
+      },
+      {
+        "google_workspace": {
+          "service_account": {
+            "type": "impersonated_service_account",
+            "service_account_email": email,
+          },
+          "shared_drive_id": "my-shared-drive-id",
+        }
+      },
+      {
+        "google_workspace": {
+          "service_account_key": {"service_account_email": email},
+          "shared_drive_id": "my-shared-drive-id",
+        }
+      },
+    ):
+      with self.subTest(config=config):
+        secrets = Secrets.parse(config)
+        self.assertEqual(secrets.google_workspace, expected)
+        self.assertIsNotNone(secrets.google_workspace)
+        self.assertFalse(secrets.google_workspace.is_interactive)
+
+  def test_merge_impersonated_and_key_bond_secrets(self) -> None:
+    key_secrets = Secrets.parse(self.bond_config_dict())
+    imp_secrets = Secrets.parse(
+      {"bond": "bond@my-project.iam.gserviceaccount.com"}
+    )
+    self.assertEqual(imp_secrets.merge(fallback=key_secrets), imp_secrets)
+    self.assertEqual(
+      imp_secrets.merge(fallback=imp_secrets, strict=True), imp_secrets
+    )
+    with self.assertRaisesRegex(SecretsMergeError, "Conflicting Bond secrets"):
+      imp_secrets.merge(fallback=key_secrets, strict=True)
 
   def test_equal_empty(self):
     secrets_1 = Secrets.parse({})
@@ -600,6 +709,107 @@ class ServiceAccountTestCase(unittest.TestCase):
       universe_domain="example.com",
     )
     self.assertNotEqual(account_1, account_3)
+
+  @mock.patch(
+    "crossbench.cli.config.secrets.service_account.Credentials"
+    ".from_service_account_info"
+  )
+  def test_create_credentials(self, mock_from_info: mock.MagicMock) -> None:
+    account = ServiceAccount(
+      type="service_account",
+      project_id="my-project",
+      private_key_id="0BADC0DE",
+      private_key="-----BEGIN PRIVATE KEY-----\n...",
+      client_email="name@example.com",
+      client_id="7",
+      auth_uri="https://example.com/oauth",
+      token_uri="https://example.com/token",
+      auth_provider_x509_cert_url="https://example.com/certs",
+      client_x509_cert_url="https://example.com/x509/my-project.cert",
+      universe_domain="example.com",
+    )
+    creds = account.create_credentials(
+      scopes=["https://www.googleapis.com/auth/drive"]
+    )
+    self.assertIs(creds, mock_from_info.return_value)
+    mock_from_info.assert_called_once_with(
+      account.to_json(), scopes=["https://www.googleapis.com/auth/drive"]
+    )
+
+
+class ImpersonatedServiceAccountTestCase(unittest.TestCase):
+  EMAIL = "bond@my-project.iam.gserviceaccount.com"
+
+  def test_parse_invalid(self) -> None:
+    with self.assertRaises(argparse.ArgumentTypeError):
+      ImpersonatedServiceAccount.parse("not-an-email")
+
+    with self.assertRaises(argparse.ArgumentTypeError):
+      ImpersonatedServiceAccount.parse(
+        {"type": "service_account", "service_account_email": self.EMAIL}
+      )
+
+    for bad_lifetime in (0, 43201):
+      with self.subTest(bad_lifetime=bad_lifetime):
+        with self.assertRaises(argparse.ArgumentTypeError):
+          ImpersonatedServiceAccount.parse(
+            {"service_account_email": self.EMAIL, "lifetime": bad_lifetime}
+          )
+
+  def test_equality_and_immutability(self) -> None:
+    sa_1 = GoogleServiceAccount.parse(self.EMAIL)
+    sa_2 = ImpersonatedServiceAccount(service_account_email=self.EMAIL)
+    sa_3 = ImpersonatedServiceAccount(
+      service_account_email="other@my-project.iam.gserviceaccount.com"
+    )
+    self.assertEqual(sa_1, sa_2)
+    self.assertNotEqual(sa_1, sa_3)
+    with self.assertRaises(dataclasses.FrozenInstanceError):
+      # Intentionally mutating frozen dataclass field to test immutability.
+      # pyrefly: ignore[read-only]
+      sa_2.service_account_email = "mutated@example.com"
+
+  @mock.patch(
+    "crossbench.cli.config.secrets.impersonated_credentials.Credentials"
+  )
+  @mock.patch("crossbench.cli.config.secrets.google.auth.default")
+  def test_create_credentials(
+    self,
+    mock_auth_default: mock.MagicMock,
+    mock_imp_creds: mock.MagicMock,
+  ) -> None:
+    source_creds = mock.MagicMock()
+    mock_auth_default.return_value = (source_creds, None)
+
+    sa = ImpersonatedServiceAccount(
+      service_account_email=self.EMAIL, lifetime=1800
+    )
+    creds = sa.create_credentials(
+      scopes=["https://www.googleapis.com/auth/meetings"]
+    )
+    self.assertIs(creds, mock_imp_creds.return_value)
+    mock_auth_default.assert_called_once_with(
+      scopes=["https://www.googleapis.com/auth/cloud-platform"]
+    )
+    mock_imp_creds.assert_called_once_with(
+      source_credentials=source_creds,
+      target_principal=self.EMAIL,
+      target_scopes=["https://www.googleapis.com/auth/meetings"],
+      lifetime=1800,
+    )
+
+  @mock.patch("crossbench.cli.config.secrets.google.auth.default")
+  def test_create_credentials_missing_adc(
+    self, mock_auth_default: mock.MagicMock
+  ) -> None:
+    mock_auth_default.side_effect = (
+      google_auth_exceptions.DefaultCredentialsError("no adc")
+    )
+    sa = ImpersonatedServiceAccount(service_account_email=self.EMAIL)
+    with self.assertRaisesRegex(
+      RuntimeError, "gcloud auth application-default login"
+    ):
+      sa.create_credentials(scopes=["https://www.googleapis.com/auth/meetings"])
 
 
 class AiSecretsTestCase(unittest.TestCase):

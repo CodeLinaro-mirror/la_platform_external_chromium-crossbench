@@ -1167,6 +1167,28 @@ class ObjectParserTestCase(BaseFileParserTestCase):
         _ = ObjectParser.gcs_url_str(invalid)
       self.assertIn(invalid, str(cm.exception))
 
+  def test_email(self):
+    for valid in (
+      "user@example.com",
+      "service-account@my-project.iam.gserviceaccount.com",
+    ):
+      self.assertEqual(ObjectParser.email(valid), valid)
+    self.assertEqual(
+      ObjectParser.email("  user@example.com  "), "user@example.com"
+    )
+    for invalid in (
+      "",
+      "   ",
+      "not-an-email",
+      "@example.com",
+      "user@",
+      "user@nodot",
+      "a@b@c.com",
+      "user name@example.com",
+    ):
+      with self.assertRaises(argparse.ArgumentTypeError):
+        _ = ObjectParser.email(invalid)
+
   def test_json_file(self):
     result = self._json_file_test_helper(ObjectParser.json_file)
     self.assertDictEqual(self._json_test_data, result)

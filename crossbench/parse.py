@@ -479,6 +479,21 @@ class ObjectParser(BaseParser):
     return cls.non_empty_str(value, name)
 
   @classmethod
+  def email(cls, value: object, name: str = "email") -> str:
+    email = cls.non_empty_str(value, name).strip()
+    local, sep, domain = email.partition("@")
+    if (
+      not sep
+      or not local
+      or not domain
+      or "@" in domain
+      or "." not in domain
+      or any(c.isspace() for c in email)
+    ):
+      raise argparse.ArgumentTypeError(f"Invalid {name}: {value!r}")
+    return email
+
+  @classmethod
   def str_or_file_contents(cls, value: object, name: str = "value") -> str:
     if isinstance(value, str):
       str_value: str = cls.non_empty_str(value, name=name)

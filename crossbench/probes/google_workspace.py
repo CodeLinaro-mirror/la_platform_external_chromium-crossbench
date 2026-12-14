@@ -5,7 +5,6 @@
 import datetime as dt
 from typing import TYPE_CHECKING, ClassVar, Self, override
 
-from google.oauth2 import service_account
 from googleapiclient.discovery import build
 
 from crossbench.config import ConfigEnum
@@ -78,11 +77,8 @@ class GoogleWorkspaceProbeContext(ProbeContext[GoogleWorkspaceProbe]):
       raise ValueError("Missing google_workspace in secrets.")
 
     gw_secrets = secrets.google_workspace
-    sa_info = gw_secrets.service_account_key
     scopes = ["https://www.googleapis.com/auth/drive"]
-    creds = service_account.Credentials.from_service_account_info(
-      sa_info.to_json(), scopes=scopes
-    )
+    creds = gw_secrets.service_account.create_credentials(scopes=scopes)
 
     drive_service = build("drive", "v3", credentials=creds)
 

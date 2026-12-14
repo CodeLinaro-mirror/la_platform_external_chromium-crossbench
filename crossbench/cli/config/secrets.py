@@ -2,15 +2,26 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import abc
 import argparse
 import dataclasses
 import secrets
-from typing import TYPE_CHECKING, Final, Self, override
+import warnings
+from typing import TYPE_CHECKING, ClassVar, Final, Self, cast, override
+
+import google.auth
+from google.auth import exceptions as google_auth_exceptions
+from google.auth import impersonated_credentials
+from google.oauth2 import service_account
 
 from crossbench.config import ConfigObject, ConfigParser
 from crossbench.parse import NumberParser, ObjectParser, PathParser
 
 if TYPE_CHECKING:
+  from collections.abc import Sequence
+
+  from google.auth import credentials as google_auth_credentials
+
   from crossbench import path as pth
   from crossbench.types import JsonDict
 
@@ -28,7 +39,7 @@ class Secrets(ConfigObject):
   """A set of predefined secrets for common logins."""
 
   google: UsernamePassword | None = None
-  bond: ServiceAccount | None = None
+  bond: GoogleServiceAccount | None = None
   google_workspace: GoogleWorkspaceSecrets | None = None
   ai: AiSecrets | None = None
 
@@ -37,7 +48,7 @@ class Secrets(ConfigObject):
   def config_parser(cls) -> ConfigParser[Self]:
     parser = ConfigParser(cls)
     parser.add_argument("google", type=GoogleUsernamePassword)
-    parser.add_argument("bond", type=ServiceAccount)
+    parser.add_argument("bond", type=GoogleServiceAccount)
     parser.add_argument("google_workspace", type=GoogleWorkspaceSecrets)
     parser.add_argument(
       "ai",
@@ -117,7 +128,7 @@ class AiSecrets(Secret):
 
 @dataclasses.dataclass(frozen=True)
 class GoogleWorkspaceSecrets(Secret):
-  service_account_key: ServiceAccount
+  service_account: GoogleServiceAccount
   shared_drive_id: str
 
   @classmethod
@@ -125,7 +136,10 @@ class GoogleWorkspaceSecrets(Secret):
   def config_parser(cls) -> ConfigParser[Self]:
     parser = ConfigParser(cls)
     parser.add_argument(
-      "service_account_key", type=ServiceAccount, required=True
+      "service_account",
+      aliases=("service_account_key", "service_account_email"),
+      type=GoogleServiceAccount,
+      required=True,
     )
     parser.add_argument(
       "shared_drive_id", type=ObjectParser.non_empty_str, required=True
@@ -265,8 +279,116 @@ class GoogleUsernamePassword(CycledUsernamePassword):
     return parser
 
 
+_DEFAULT_IMPERSONATION_LIFETIME_SECS: Final[int] = 3600
+_MAX_IMPERSONATION_LIFETIME_SECS: Final[int] = 43200
+_CLOUD_PLATFORM_SCOPE: Final[str] = (
+  "https://www.googleapis.com/auth/cloud-platform"
+)
+
+
+class GoogleServiceAccount(Secret, abc.ABC):
+  """Base class for Google Cloud service account credentials."""
+
+  @abc.abstractmethod
+  def create_credentials(
+    self, scopes: Sequence[str]
+  ) -> google_auth_credentials.Credentials:
+    raise NotImplementedError
+
+  @classmethod
+  @override
+  def parse_str(cls, value: str) -> Self:
+    return cast(Self, ImpersonatedServiceAccount.parse_str(value))
+
+  @classmethod
+  @override
+  def parse_dict(cls, config: dict[str, object], **kwargs) -> Self:
+    if cls is GoogleServiceAccount:
+      sa_type = config.get("type")
+      if sa_type == ImpersonatedServiceAccount.TYPE or (
+        sa_type is None
+        and any(
+          key in config
+          for key in ("service_account_email", "email", "target_principal")
+        )
+      ):
+        return cast(
+          Self, ImpersonatedServiceAccount.parse_dict(config, **kwargs)
+        )
+      return cast(Self, ServiceAccount.parse_dict(config, **kwargs))
+    return super().parse_dict(config, **kwargs)
+
+
 @dataclasses.dataclass(frozen=True)
-class ServiceAccount(Secret):
+class ImpersonatedServiceAccount(GoogleServiceAccount):
+  """Google Cloud service account authenticated via IAM impersonation using
+  Application Default Credentials (no exported private key required)."""
+
+  TYPE: ClassVar[str] = "impersonated_service_account"
+
+  service_account_email: str
+  lifetime: int = _DEFAULT_IMPERSONATION_LIFETIME_SECS
+  type: str = TYPE
+
+  @classmethod
+  @override
+  def config_parser(cls) -> ConfigParser[Self]:
+    parser = ConfigParser(cls)
+    parser.add_argument(
+      "type",
+      type=ObjectParser.non_empty_str,
+      choices=(cls.TYPE,),
+      default=cls.TYPE,
+    )
+    parser.add_default_argument(
+      "service_account_email",
+      aliases=("email", "target_principal"),
+      type=ObjectParser.email,
+      required=True,
+      help="Target Google Cloud service account email to impersonate.",
+    )
+    parser.add_argument(
+      "lifetime",
+      type=NumberParser.int_range(
+        1, _MAX_IMPERSONATION_LIFETIME_SECS, "lifetime"
+      ),
+      default=_DEFAULT_IMPERSONATION_LIFETIME_SECS,
+      help="Impersonated access token lifetime in seconds (max 43200).",
+    )
+    return parser
+
+  @classmethod
+  @override
+  def parse_str(cls, value: str) -> Self:
+    return cls.config_parser().parse_str(value)
+
+  @override
+  def create_credentials(
+    self, scopes: Sequence[str]
+  ) -> impersonated_credentials.Credentials:
+    try:
+      with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", module=r"google\.auth\._default")
+        source_credentials, _ = google.auth.default(
+          scopes=[_CLOUD_PLATFORM_SCOPE]
+        )
+    except google_auth_exceptions.DefaultCredentialsError as e:
+      raise RuntimeError(
+        "Failed to load Google Application Default Credentials to "
+        f"impersonate {self.service_account_email}. "
+        "Run 'gcloud auth application-default login' or set "
+        "GOOGLE_APPLICATION_CREDENTIALS."
+      ) from e
+    return impersonated_credentials.Credentials(
+      source_credentials=source_credentials,
+      target_principal=self.service_account_email,
+      target_scopes=list(scopes),
+      lifetime=self.lifetime,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class ServiceAccount(GoogleServiceAccount):
   type: str
   project_id: str
   private_key_id: str
@@ -323,6 +445,14 @@ class ServiceAccount(Secret):
   def parse_str(cls, value: str) -> Self:
     del value
     raise NotImplementedError("ServiceAccount from string not supported")
+
+  @override
+  def create_credentials(
+    self, scopes: Sequence[str]
+  ) -> service_account.Credentials:
+    return service_account.Credentials.from_service_account_info(
+      self.to_json(), scopes=scopes
+    )
 
   def to_json(self) -> JsonDict:
     return {

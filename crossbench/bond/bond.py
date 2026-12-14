@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Final, Mapping, Self, Sequence, override
 
 import google.auth.transport.requests
 from google.auth.credentials import TokenState
-from google.oauth2 import service_account
 
 from crossbench.config import ConfigEnum, ConfigObject, ConfigParser
 from crossbench.helper import url_helper
@@ -18,8 +17,9 @@ from crossbench.parse import NumberParser, ObjectParser
 
 if TYPE_CHECKING:
   import requests
+  from google.auth import credentials as google_auth_credentials
 
-  from crossbench.cli.config.secrets import ServiceAccount
+  from crossbench.cli.config.secrets import GoogleServiceAccount
   from crossbench.types import Json, JsonDict
 
 
@@ -134,13 +134,11 @@ SCOPE: Final = "https://www.googleapis.com/auth/meetings"
 
 
 class BondClient:
-  _credentials: service_account.Credentials
+  _credentials: google_auth_credentials.Credentials
   _meetings_with_bots: set[str]
 
-  def __init__(self, secret: ServiceAccount) -> None:
-    self._credentials = service_account.Credentials.from_service_account_info(
-      secret.to_json(), scopes=[SCOPE]
-    )
+  def __init__(self, secret: GoogleServiceAccount) -> None:
+    self._credentials = secret.create_credentials(scopes=[SCOPE])
     self._meetings_with_bots = set()
 
   def _refresh_credentials(self, timeout: dt.timedelta, retry: int = 3) -> None:

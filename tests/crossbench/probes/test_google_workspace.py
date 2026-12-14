@@ -5,6 +5,10 @@
 import datetime as dt
 from unittest import mock
 
+from crossbench.cli.config.secrets import (
+  GoogleServiceAccount,
+  GoogleWorkspaceSecrets,
+)
 from crossbench.probes.google_workspace import GoogleWorkspaceProbe
 from tests import test_helper
 from tests.crossbench.base import CrossbenchFakeFsTestCase
@@ -16,19 +20,13 @@ class GoogleWorkspaceProbeTestCase(CrossbenchFakeFsTestCase):
     self.assertIsInstance(probe, GoogleWorkspaceProbe)
     self.assertEqual(probe.name, "google_workspace")
 
-  @mock.patch(
-    "crossbench.probes.google_workspace.service_account.Credentials"
-    ".from_service_account_info"
-  )
   @mock.patch("crossbench.probes.google_workspace.build")
-  def test_copy_and_redirect(self, mock_build, mock_creds_info):
-    # Mock drive service
+  def test_copy_and_redirect(self, mock_build):
     mock_files = mock.MagicMock()
     mock_drive = mock.MagicMock()
     mock_drive.files.return_value = mock_files
     mock_build.return_value = mock_drive
 
-    # Mock file copy response
     mock_copy = mock.MagicMock()
     mock_copy.execute.return_value = {
       "id": "new_file_id",
@@ -38,14 +36,15 @@ class GoogleWorkspaceProbeTestCase(CrossbenchFakeFsTestCase):
 
     probe = GoogleWorkspaceProbe.config_parser().parse({})
 
-    # Mock Run and Secrets
+    mock_creds = mock.MagicMock()
+    mock_sa = mock.MagicMock(spec=GoogleServiceAccount)
+    mock_sa.create_credentials.return_value = mock_creds
+
     run = mock.MagicMock()
-    mock_gw_secrets = mock.MagicMock()
-    mock_sa = mock.MagicMock()
-    mock_sa.to_json.return_value = {"project_id": "test-project"}
-    mock_gw_secrets.service_account_key = mock_sa
-    mock_gw_secrets.shared_drive_id = "test_drive_id"
-    run.secrets.google_workspace = mock_gw_secrets
+    run.secrets.google_workspace = GoogleWorkspaceSecrets(
+      service_account=mock_sa,
+      shared_drive_id="test_drive_id",
+    )
 
     context = probe.create_context(run)
     context.invoke(
@@ -55,8 +54,10 @@ class GoogleWorkspaceProbeTestCase(CrossbenchFakeFsTestCase):
       template_id="magic_template",
     )
 
-    # Assert API interactions
-    mock_build.assert_called_once_with("drive", "v3", credentials=mock.ANY)
+    mock_sa.create_credentials.assert_called_once_with(
+      scopes=["https://www.googleapis.com/auth/drive"]
+    )
+    mock_build.assert_called_once_with("drive", "v3", credentials=mock_creds)
     mock_files.copy.assert_called_once_with(
       fileId="magic_template",
       body={
