@@ -88,7 +88,10 @@ class MotionMark1Probe(BenchmarkProbeMixin, JsonResultProbe, abc.ABC):
       data = json.load(f)
       if single_result:
         score = data.get("score") or data["Score"]
-        logging.critical("Score %s", score)
+        if fps := data.get("fps"):
+          logging.critical("Score %s @ %sfps", score, fps)
+        else:
+          logging.critical("Score %s", score)
       else:
         self._log_result_metrics(data)
 
@@ -102,6 +105,11 @@ class MotionMark1Probe(BenchmarkProbeMixin, JsonResultProbe, abc.ABC):
       assert isinstance(metric, Mapping)
       table[metric_key].append(
         Metric.format(metric["average"], metric["stddev"])
+      )
+    if fps_metric := metrics.get("fps"):
+      assert isinstance(fps_metric, Mapping)
+      table["FPS"].append(
+        Metric.format(fps_metric["average"], fps_metric["stddev"])
       )
     # Separate runs don't produce a score
     if total_metric := metrics.get("score") or metrics.get("Score"):
@@ -120,7 +128,19 @@ class MotionMark1ProbeContext(JsonResultProbeContext):
     const runnerClient = window.benchmarkController?.runnerClient ||
         window.benchmarkRunnerClient;
     const calculator = runnerClient?.scoreCalculator || runnerClient?.results;
-    return calculator?.results;
+    const results = calculator?.results;
+    if (!Array.isArray(results)) {
+      return results;
+    }
+    const defaultParams =
+        window.benchmarkController?.benchmarkDefaultParameters;
+    const fps = calculator?.targetFrameRate ??
+        calculator?._results?.fps ??
+        defaultParams?.["frame-rate"];
+    if (typeof fps === "number") {
+      return results.map(iteration => ({...iteration, fps}));
+    }
+    return results;
   """
 
   @override

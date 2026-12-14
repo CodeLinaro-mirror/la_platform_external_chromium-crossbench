@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import abc
+import collections
 import copy
 import csv
 from typing import TYPE_CHECKING, override
@@ -80,6 +81,7 @@ class MotionMark1BaseTestCase(
       "score": 1180.8987652049277,
       "scoreLowerBound": 1154.0859381321234,
       "scoreUpperBound": 1210.464520355893,
+      "fps": 60,
     }
   ]
 
@@ -196,3 +198,36 @@ class MotionMark1BaseTestCase(
         "": "",
       },
     )
+    csv_rows_by_label = {row["label"]: row for row in csv_data}
+    self.assertIn("fps", csv_rows_by_label)
+    self.assertAlmostEqual(float(csv_rows_by_label["fps"]["dev"]), 60.0)
+    self.assertAlmostEqual(float(csv_rows_by_label["fps"]["stable"]), 60.0)
+
+  def test_extract_result_metrics_table_with_and_without_fps(self) -> None:
+    stories = self.story_cls.from_names(
+      self.story_cls.default_story_names()[:1]
+    )
+    benchmark = self.benchmark_cls(stories)
+    probe = self.probe_cls(benchmark=benchmark)
+    table_with_fps: dict[str, list[str]] = collections.defaultdict(list)
+    probe._extract_result_metrics_table(
+      {
+        "Multiply/score": {"average": 1180.9, "stddev": 0.0},
+        "fps": {"average": 60.0, "stddev": 0.0},
+        "score": {"average": 1180.9, "stddev": 0.0},
+      },
+      table_with_fps,
+    )
+    self.assertEqual(table_with_fps["FPS"], ["60.0"])
+    self.assertEqual(table_with_fps["Score"], ["1180.9"])
+
+    table_without_fps: dict[str, list[str]] = collections.defaultdict(list)
+    probe._extract_result_metrics_table(
+      {
+        "Multiply/score": {"average": 1180.9, "stddev": 0.0},
+        "score": {"average": 1180.9, "stddev": 0.0},
+      },
+      table_without_fps,
+    )
+    self.assertNotIn("FPS", table_without_fps)
+    self.assertEqual(table_without_fps["Score"], ["1180.9"])
