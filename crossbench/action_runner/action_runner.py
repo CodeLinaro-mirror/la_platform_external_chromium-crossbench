@@ -332,6 +332,8 @@ class ActionRunner:
       self.scroll_js(action)
     elif input_source is InputSource.TOUCH:
       self.scroll_touch(action)
+    elif input_source is InputSource.DRIVER:
+      self.scroll_driver(action)
     else:
       raise RuntimeError(f"Unsupported input source: '{input_source}'")
 
@@ -691,6 +693,63 @@ class ActionRunner:
     if action.required:
       raise ElementNotFoundError(selector_config.selector)
     return None
+
+  def scroll_driver(self, action: i_action.ScrollAction) -> None:
+    with self.actions("ScrollAction (Driver)", measure=False) as actions:
+      position = self._get_driver_scroll_position(actions, action)
+      if not position:
+        return
+      self.browser.trusted_scroll(position, action.distance, action.duration)
+
+  def _get_driver_scroll_position(
+    self, actions: Actions, action: i_action.ScrollAction
+  ) -> Point | None:
+    # Returns the wheel target in CSS pixels relative to the viewport.
+    # The position is resolved once upfront rather than using a WebDriver
+    # element origin, which would re-evaluate JS in the page for every wheel
+    # tick and couple the input pacing to the renderer main thread.
+    selector: str | None = None
+    scroll_into_view: bool = False
+    if selector_config := action.selector:
+      self._wait_for_selector_impl(
+        actions,
+        selector=selector_config,
+        timeout=action.timeout,
+        check_element_rect=True,
+      )
+      selector = selector_config.selector
+      scroll_into_view = selector_config.scroll_into_view
+
+    res: SelectElementResult = self._select_element(
+      actions, selector=selector, scroll_into_view=scroll_into_view
+    )
+    viewport = DisplayRectangle(
+      Point(0, 0),
+      max(0, int(res["window_inner_width"])),
+      max(0, int(res["window_inner_height"])),
+    )
+    if not selector_config:
+      if not viewport:
+        return None
+      return self._floor_middle(viewport)
+    if rect := res["element_rect"]:
+      element_rect = DisplayRectangle(
+        Point(rect["left"], rect["top"]), rect["width"], rect["height"]
+      )
+      if visible_rect := element_rect.intersection(viewport):
+        return self._floor_middle(visible_rect)
+    if action.required:
+      raise ElementNotFoundError(selector_config.selector)
+    return None
+
+  def _floor_middle(self, rect: DisplayRectangle) -> Point:
+    # Unlike DisplayRectangle.middle, flooring keeps the point strictly
+    # inside the viewport (0 <= x < width) even for 1px slivers at the edge,
+    # which the driver would otherwise reject as out of bounds.
+    return Point(
+      math.floor(rect.left + rect.width / 2),
+      math.floor(rect.top + rect.height / 2),
+    )
 
   def text_input_js(self, action: i_action.TextInputAction) -> None:
     assert action.text is not None

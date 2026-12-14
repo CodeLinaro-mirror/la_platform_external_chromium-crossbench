@@ -53,6 +53,14 @@
         "settle_duration": "150ms"
         "scroll_mode": "cosine_easing"
       }
+      {
+        // Trusted wheel scroll gesture via WebDriver.
+        "action": "scroll"
+        "source": "driver"
+        "distance": 1000
+        "duration": "1s"
+        "selector": "#my-scrolling-element"
+      }
     ]
     "click": [
       {

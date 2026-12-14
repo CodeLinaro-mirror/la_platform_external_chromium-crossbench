@@ -505,27 +505,56 @@ class ActionTestCase(CrossbenchFakeFsTestCase):
     self.assertEqual(action, action_2)
     action_2.validate()
 
-  def test_parse_scroll_js_rejects_settle_duration_and_scroll_mode(self):
-    with self.assertRaisesRegex(
-      ValueError, "settle_duration cannot be used with JS scroll source"
-    ):
-      ScrollAction.parse_dict(
-        {
-          "action": "scroll",
-          "source": "js",
-          "settle_duration": "150ms",
-        }
-      )
-    with self.assertRaisesRegex(
-      ValueError, "scroll_mode cannot be used with JS scroll source"
-    ):
-      ScrollAction.parse_dict(
-        {
-          "action": "scroll",
-          "source": "js",
-          "scroll_mode": "cosine_easing",
-        }
-      )
+  def test_parse_scroll_rejects_settle_duration_and_scroll_mode(self):
+    for source in ("js", "driver"):
+      with self.subTest(source=source):
+        with self.assertRaisesRegex(
+          ValueError, "settle_duration cannot be used with .* scroll source"
+        ):
+          ScrollAction.parse_dict(
+            {
+              "action": "scroll",
+              "source": source,
+              "settle_duration": "150ms",
+            }
+          )
+        with self.assertRaisesRegex(
+          ValueError, "scroll_mode cannot be used with .* scroll source"
+        ):
+          ScrollAction.parse_dict(
+            {
+              "action": "scroll",
+              "source": source,
+              "scroll_mode": "cosine_easing",
+            }
+          )
+
+  def test_parse_scroll_driver(self):
+    action = ScrollAction.parse_dict(
+      {
+        "action": "scroll",
+        "source": "driver",
+        "distance": -750,
+        "duration": "2s",
+        "selector": "#box",
+        "required": True,
+      }
+    )
+    self.assertEqual(action.input_source, InputSource.DRIVER)
+    self.assertEqual(action.distance, -750)
+    self.assertEqual(action.duration, dt.timedelta(seconds=2))
+    self.assertIsNotNone(action.selector)
+    self.assertEqual(action.selector.selector, "#box")
+    self.assertTrue(action.required)
+    action_2 = ScrollAction.parse_dict(dict(action.to_json()))
+    self.assertEqual(action, action_2)
+
+  def test_parse_scroll_driver_rejects_sub_pixel_distance(self):
+    for distance in (0.4, -0.4):
+      with self.assertRaisesRegex(ValueError, "at least 1px"):
+        ScrollAction.parse_dict(
+          {"action": "scroll", "source": "driver", "distance": distance}
+        )
 
   def test_parse_click_minimal_selector(self):
     config_dict: dict[str, object] = {"action": "click", "selector": "#button"}

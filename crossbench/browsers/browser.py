@@ -22,6 +22,7 @@ from crossbench.flags.base import Flags
 if TYPE_CHECKING:
   import re
 
+  from crossbench.benchmarks.loading.point import Point
   from crossbench.browsers.viewport import Viewport
   from crossbench.cli.config.secrets import Secrets, UsernamePassword
   from crossbench.env.runner_env import RunnerEnv
@@ -585,6 +586,14 @@ class Browser(abc.ABC):
 
   def trusted_text_input(self, text: str) -> None:
     raise NotImplementedError(f"Trusted text input is not supported by {self}")
+
+  def trusted_scroll(
+    self, position: Point, distance: float, duration: dt.timedelta
+  ) -> None:
+    """Scrolls vertically by `distance` CSS pixels with trusted wheel input
+    at `position` (CSS pixels relative to the viewport) over `duration`.
+    Positive distances scroll down."""
+    raise NotImplementedError(f"Trusted scroll is not supported by {self}")
 
   def screenshot(self, path: pth.LocalPath) -> None:
     # TODO: implement screenshot on browser and platform.

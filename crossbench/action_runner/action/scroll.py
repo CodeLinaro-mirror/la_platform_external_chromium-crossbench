@@ -104,17 +104,27 @@ class ScrollAction(InputSourceAction):
         f"but got {self.settle_duration}"
       )
 
-    if self.input_source is InputSource.JS:
+    if self.input_source in (InputSource.JS, InputSource.DRIVER):
+      source = self.input_source.name
       if self.settle_duration:
         raise ValueError(
-          "settle_duration cannot be used with JS scroll source."
+          f"settle_duration cannot be used with {source} scroll source."
         )
       if self.scroll_mode is not ScrollMode.LINEAR:
-        raise ValueError("scroll_mode cannot be used with JS scroll source.")
+        raise ValueError(
+          f"scroll_mode cannot be used with {source} scroll source."
+        )
+
+    # WebDriver wheel actions only accept integer deltas in CSS pixels.
+    if self.input_source is InputSource.DRIVER and not round(self.distance):
+      raise ValueError(
+        f"{self}.distance must be at least 1px with DRIVER scroll source, "
+        f"but got {self.distance}"
+      )
 
   @override
   def supported_input_sources(self) -> tuple[InputSource, ...]:
-    return (InputSource.JS, InputSource.TOUCH)
+    return (InputSource.JS, InputSource.TOUCH, InputSource.DRIVER)
 
   @override
   def to_json(self) -> JsonDict:

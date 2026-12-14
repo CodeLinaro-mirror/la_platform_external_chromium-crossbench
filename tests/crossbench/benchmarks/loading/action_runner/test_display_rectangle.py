@@ -51,6 +51,20 @@ class DisplayRectangleTestCase(unittest.TestCase):
     self.assertEqual(scrollable_bottom, 740)
     self.assertEqual(max_scroll_distance, 480)
 
+  def test_display_rectangle_intersection(self):
+    rect = DisplayRectangle(Point(100, 200), 500, 600)
+    viewport = DisplayRectangle(Point(0, 0), 400, 300)
+
+    self.assertEqual(
+      rect.intersection(viewport), DisplayRectangle(Point(100, 200), 300, 100)
+    )
+
+  def test_display_rectangle_intersection_empty(self):
+    rect = DisplayRectangle(Point(0, 500), 100, 100)
+    viewport = DisplayRectangle(Point(0, 0), 400, 300)
+
+    self.assertFalse(rect.intersection(viewport))
+
 
 if __name__ == "__main__":
   test_helper.run_pytest(__file__)

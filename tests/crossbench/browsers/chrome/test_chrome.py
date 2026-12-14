@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 import argparse
+import datetime as dt
 import unittest
 from typing import Final, override
 from unittest import mock
@@ -12,6 +13,7 @@ from selenium.webdriver.chrome.service import Service as ChromeService
 from selenium.webdriver.remote.command import Command
 
 from crossbench import path as pth
+from crossbench.benchmarks.loading.point import Point
 from crossbench.browsers.browser import Browser
 from crossbench.browsers.chrome.version import ChromeVersion
 from crossbench.browsers.chrome.webdriver import (
@@ -600,6 +602,63 @@ class ChromeWebdriverTestCase(BaseCrossbenchTestCase):
     with self.assertRaises(DriverException) as cm:
       browser.trusted_text_input("a")
     self.assertIn("Failed to input text 'a'", str(cm.exception))
+    self.assertIn("no such window", str(cm.exception))
+
+  def _trusted_scroll_cdp_params(
+    self, distance: float, duration: dt.timedelta
+  ) -> dict:
+    driver_mock = mock.MagicMock(name="Mock WebDriver")
+    browser = self._create_running_browser(driver_mock)
+    browser.trusted_scroll(Point(320, 240), distance, duration)
+
+    driver_mock.execute.assert_called_once()
+    command, params = driver_mock.execute.call_args.args
+    self.assertEqual(command, "executeCdpCommand")
+    self.assertEqual(params["cmd"], "Input.synthesizeScrollGesture")
+    return params["params"]
+
+  def test_trusted_scroll(self) -> None:
+    params = self._trusted_scroll_cdp_params(500, dt.timedelta(seconds=2))
+    self.assertDictEqual(
+      params,
+      {
+        "x": 320,
+        "y": 240,
+        "xDistance": 0,
+        "yDistance": -500,
+        "speed": 250,
+        "gestureSourceType": "mouse",
+        "preventFling": True,
+      },
+    )
+
+  def test_trusted_scroll_up(self) -> None:
+    params = self._trusted_scroll_cdp_params(
+      -600, dt.timedelta(milliseconds=500)
+    )
+    self.assertEqual(params["yDistance"], 600)
+    self.assertEqual(params["speed"], 1200)
+    self.assertIs(type(params["speed"]), int)
+
+  def test_trusted_scroll_min_speed(self) -> None:
+    params = self._trusted_scroll_cdp_params(1, dt.timedelta(seconds=10))
+    self.assertEqual(params["yDistance"], -1)
+    self.assertEqual(params["speed"], 1)
+
+  def test_trusted_scroll_zero_duration(self) -> None:
+    params = self._trusted_scroll_cdp_params(250, dt.timedelta())
+    self.assertEqual(params["yDistance"], -250)
+    self.assertNotIn("speed", params)
+
+  def test_trusted_scroll_error(self) -> None:
+    driver_mock = mock.MagicMock(name="Mock WebDriver")
+    driver_mock.execute.side_effect = (
+      selenium.common.exceptions.WebDriverException("no such window")
+    )
+    browser = self._create_running_browser(driver_mock)
+    with self.assertRaises(DriverException) as cm:
+      browser.trusted_scroll(Point(1, 2), 100, dt.timedelta(seconds=1))
+    self.assertIn("Failed to scroll by 100", str(cm.exception))
     self.assertIn("no such window", str(cm.exception))
 
 

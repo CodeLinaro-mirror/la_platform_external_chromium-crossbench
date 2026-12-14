@@ -16,6 +16,7 @@ import selenium.common.exceptions
 import urllib3
 from selenium import webdriver
 from selenium.webdriver.common.action_chains import ActionChains
+from selenium.webdriver.common.actions.action_builder import ActionBuilder
 from selenium.webdriver.common.by import By
 from selenium.webdriver.remote.remote_connection import RemoteConnection
 
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
   from selenium.webdriver.common.timeouts import Timeouts
 
   from crossbench import path as pth
+  from crossbench.benchmarks.loading.point import Point
   from crossbench.browsers.settings import Settings
   from crossbench.env.runner_env import RunnerEnv
   from crossbench.runner.groups.session import BrowserSessionRunGroup
@@ -364,6 +366,36 @@ class WebDriverBrowser(Browser, metaclass=abc.ABCMeta):
     except selenium.common.exceptions.WebDriverException as e:
       raise DriverException(
         f"Failed to input text {text!r}: {e.msg}", self
+      ) from e
+
+  @override
+  def trusted_scroll(
+    self, position: Point, distance: float, duration: dt.timedelta
+  ) -> None:
+    # Uses a single W3C wheel scroll action, generating trusted wheel events.
+    # Spec-compliant drivers interpolate the scroll over the action duration
+    # as a single gesture. WebDriver requires integer deltas and durations.
+    logging.debug(
+      "WebDriverBrowser.trusted_scroll(%s, %s, %s)",
+      position,
+      distance,
+      duration,
+    )
+    assert self._is_running
+    builder = ActionBuilder(self._private_driver)
+    builder.wheel_action.scroll(
+      x=position.x,
+      y=position.y,
+      delta_x=0,
+      delta_y=round(distance),
+      duration=round(duration.total_seconds() * 1000),
+      origin="viewport",
+    )
+    try:
+      builder.perform()
+    except selenium.common.exceptions.WebDriverException as e:
+      raise DriverException(
+        f"Failed to scroll by {distance} at {position}: {e.msg}", self
       ) from e
 
   @override

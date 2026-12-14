@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import datetime as dt
 from typing import TYPE_CHECKING, Sequence, override
 from unittest import mock
 
@@ -9,13 +10,19 @@ import selenium.common.exceptions
 import urllib3
 from selenium import webdriver
 from selenium.webdriver.remote.client_config import ClientConfig
+from selenium.webdriver.remote.command import Command
 from selenium.webdriver.remote.remote_connection import RemoteConnection
 
 from crossbench import path as pth
+from crossbench.benchmarks.loading.point import Point
 from crossbench.browsers.safari.webdriver import SafariWebDriver
 from crossbench.browsers.settings import Settings
 from crossbench.browsers.version import UnknownBrowserVersion
-from crossbench.browsers.webdriver import RemoteWebDriver, WebDriverBrowser
+from crossbench.browsers.webdriver import (
+  DriverException,
+  RemoteWebDriver,
+  WebDriverBrowser,
+)
 from crossbench.browsers.webview.webview import Webview
 from tests import test_helper
 from tests.crossbench.base import BaseCrossbenchTestCase
@@ -397,6 +404,59 @@ class WebDriverBrowserTestCase(BaseCrossbenchTestCase):
     mock_webview = mock.MagicMock(spec=Webview)
     with self.assertRaises(NotImplementedError):
       Webview.close_all_tabs(mock_webview)
+
+  def _create_mock_remote_browser(self) -> tuple[RemoteWebDriver, mock.Mock]:
+    mock_driver = mock.MagicMock(spec=webdriver.Remote)
+    mock_driver.capabilities = {
+      "browserVersion": "123.0.4567.89",
+      "setWindowRect": False,
+    }
+    return self._create_remote_browser(mock_driver), mock_driver
+
+  def test_trusted_scroll(self) -> None:
+    browser, mock_driver = self._create_mock_remote_browser()
+
+    browser.trusted_scroll(Point(320, 240), 500.4, dt.timedelta(seconds=1.5))
+
+    mock_driver.execute.assert_called_once()
+    command, params = mock_driver.execute.call_args.args
+    self.assertEqual(command, Command.W3C_ACTIONS)
+    self.assertEqual(
+      params["actions"],
+      [
+        {
+          "type": "wheel",
+          "id": "wheel",
+          "actions": [
+            {
+              "type": "scroll",
+              "x": 320,
+              "y": 240,
+              "deltaX": 0,
+              "deltaY": 500,
+              "duration": 1500,
+              "origin": "viewport",
+            }
+          ],
+        }
+      ],
+    )
+    # ChromeDriver rejects non-int wheel scroll values.
+    (wheel_action,) = params["actions"][0]["actions"]
+    for key in ("x", "y", "deltaX", "deltaY", "duration"):
+      self.assertIs(type(wheel_action[key]), int)
+
+  def test_trusted_scroll_error(self) -> None:
+    browser, mock_driver = self._create_mock_remote_browser()
+    mock_driver.execute.side_effect = (
+      selenium.common.exceptions.MoveTargetOutOfBoundsException(
+        "move target out of bounds"
+      )
+    )
+    with self.assertRaises(DriverException) as cm:
+      browser.trusted_scroll(Point(1, 2), 100, dt.timedelta(seconds=1))
+    self.assertIn("Failed to scroll by 100", str(cm.exception))
+    self.assertIn("move target out of bounds", str(cm.exception))
 
 
 if __name__ == "__main__":

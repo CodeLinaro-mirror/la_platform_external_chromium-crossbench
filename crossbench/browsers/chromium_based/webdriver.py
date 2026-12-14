@@ -35,7 +35,7 @@ from crossbench.browsers.chromium.version import (
 from crossbench.browsers.chromium_based import helper
 from crossbench.browsers.chromium_based.chromium_based import ChromiumBased
 from crossbench.browsers.chromium_based.devtools_tracer import DevToolsTracer
-from crossbench.browsers.webdriver import WebDriverBrowser
+from crossbench.browsers.webdriver import DriverException, WebDriverBrowser
 from crossbench.flags.chrome import ChromeFlags
 from crossbench.helper import wait
 from crossbench.helper.url_helper import get
@@ -49,6 +49,7 @@ if TYPE_CHECKING:
   from selenium import webdriver
 
   from crossbench import path as pth
+  from crossbench.benchmarks.loading.point import Point
   from crossbench.browsers.version import BrowserVersion
   from crossbench.flags.base import Flags
   from crossbench.runner.groups.session import BrowserSessionRunGroup
@@ -455,6 +456,39 @@ class ChromiumBasedWebDriver(
     self._execute_cdp_cmd(
       self._private_driver, "Network.clearBrowserCookies", {}
     )
+
+  @override
+  def trusted_scroll(
+    self, position: Point, distance: float, duration: dt.timedelta
+  ) -> None:
+    # CDP Input.dispatchMouseEvent wraps every mouseWheel in its own
+    # kPhaseBegan + kPhaseEnded, so W3C wheel actions produce 1-frame
+    # gestures instead of continuous GestureScrollUpdates. ChromeDriver also
+    # does not split a wheel scroll over its duration (WPT
+    # webdriver/tests/classic/perform_actions/duration.py fails, see
+    # crbug.com/552713154). A synthetic mouse scroll gesture produces a
+    # single, smoothly paced wheel scroll gesture instead.
+    assert self._is_running
+    params: dict[str, object] = {
+      "x": position.x,
+      "y": position.y,
+      "xDistance": 0,
+      # Negative yDistance scrolls down.
+      "yDistance": -distance,
+      "gestureSourceType": "mouse",
+      "preventFling": True,
+    }
+    # Without an explicit speed, the CDP default speed (800px/s) is used.
+    if duration_s := duration.total_seconds():
+      params["speed"] = max(1, round(abs(distance) / duration_s))
+    try:
+      self._execute_cdp_cmd(
+        self._private_driver, "Input.synthesizeScrollGesture", params
+      )
+    except selenium.common.exceptions.WebDriverException as e:
+      raise DriverException(
+        f"Failed to scroll by {distance} at {position}: {e.msg}", self
+      ) from e
 
   @override
   def run_script_on_new_document(self, script: str) -> None:

@@ -1538,6 +1538,128 @@ class ActionRunnerInputTestCase(ActionRunnerTestCase):
       mock_time.time.side_effect = [0.0, 1.0]
       self.run_action(scroll_action)
 
+  def test_scroll_driver_window(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER, distance=-300, duration=dt.timedelta(seconds=2)
+    )
+    self.browser.expect_js(expected_js=self._NO_ELEMENT_JS_RESULT)
+    with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+      self.run_action(scroll_action)
+
+    scroll_mock.assert_called_once_with(
+      Point(960, 540), -300, dt.timedelta(seconds=2)
+    )
+
+  def test_scroll_driver_window_empty_viewport(self) -> None:
+    scroll_action = ScrollAction.create(InputSource.DRIVER, distance=200)
+    for width, height in ((0, 800), (1000, 0), (-1, 800)):
+      with self.subTest(width=width, height=height):
+        result = dict(self._NO_ELEMENT_JS_RESULT.result)
+        result["window_inner_width"] = width
+        result["window_inner_height"] = height
+        self.browser.expect_js(expected_js=JsInvocation(result=result))
+        with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+          self.run_action(scroll_action)
+        scroll_mock.assert_not_called()
+
+  def test_scroll_driver_selector(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER,
+      distance=200,
+      selector=SelectorConfig(
+        selector="div#box", scroll_into_view=True, wait=True, required=True
+      ),
+    )
+    self.browser.expect_js(
+      expected_js=JsInvocation(
+        result=self._FOUND_ELEMENT_JS_RESULT.result,
+        arguments=[{"selector": "div#box", "scrollIntoView": True}],
+      )
+    )
+    with (
+      mock.patch.object(
+        self.action_runner, "_wait_for_selector_impl"
+      ) as mock_wait,
+      mock.patch.object(self.browser, "trusted_scroll") as scroll_mock,
+    ):
+      self.run_action(scroll_action)
+
+    mock_wait.assert_called_once()
+    # Middle of the element_rect {left: 100, top: 200, width: 50, height: 40}.
+    scroll_mock.assert_called_once_with(
+      Point(125, 220), 200, ScrollAction.DEFAULT_DURATION
+    )
+
+  def test_scroll_driver_selector_clipped_to_viewport(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER, distance=200, selector="div#main"
+    )
+    result = dict(self._FOUND_ELEMENT_JS_RESULT.result)
+    result["window_inner_width"] = 1000.5
+    result["window_inner_height"] = 800.5
+    result["element_rect"] = {
+      "left": 0,
+      "top": -1000,
+      "width": 1000,
+      "height": 5000,
+    }
+    self.browser.expect_js(expected_js=JsInvocation(result=result))
+    with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+      self.run_action(scroll_action)
+
+    # Middle of the visible part of the element within the 1000x800 viewport.
+    scroll_mock.assert_called_once_with(
+      Point(500, 400), 200, ScrollAction.DEFAULT_DURATION
+    )
+
+  def test_scroll_driver_selector_edge_sliver_stays_in_viewport(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER, distance=200, selector="div#footer"
+    )
+    result = dict(self._FOUND_ELEMENT_JS_RESULT.result)
+    result["window_inner_width"] = 1000
+    result["window_inner_height"] = 800
+    # Only the top 1px row of the element is visible at the bottom edge.
+    result["element_rect"] = {
+      "left": 999,
+      "top": 799,
+      "width": 100,
+      "height": 100,
+    }
+    self.browser.expect_js(expected_js=JsInvocation(result=result))
+    with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+      self.run_action(scroll_action)
+
+    # Rounding would yield (1000, 800), which is out of viewport bounds.
+    scroll_mock.assert_called_once_with(
+      Point(999, 799), 200, ScrollAction.DEFAULT_DURATION
+    )
+
+  def test_scroll_driver_selector_non_existent_required_raises(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER, distance=100, selector="div#missing", required=True
+    )
+    self.browser.expect_js(expected_js=self._NO_ELEMENT_JS_RESULT)
+    with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+      with self.assertRaisesRegex(ElementNotFoundError, "div#missing"):
+        self.run_action(scroll_action)
+    scroll_mock.assert_not_called()
+
+  def test_scroll_driver_selector_non_existent_not_required(self) -> None:
+    scroll_action = ScrollAction.create(
+      InputSource.DRIVER, distance=100, selector="div#missing", required=False
+    )
+    self.browser.expect_js(expected_js=self._NO_ELEMENT_JS_RESULT)
+    with mock.patch.object(self.browser, "trusted_scroll") as scroll_mock:
+      self.run_action(scroll_action)
+    scroll_mock.assert_not_called()
+
+  def test_scroll_driver_unsupported_browser(self) -> None:
+    scroll_action = ScrollAction.create(InputSource.DRIVER, distance=100)
+    self.browser.expect_js(expected_js=self._NO_ELEMENT_JS_RESULT)
+    with self.assertRaisesRegex(NotImplementedError, "Trusted scroll"):
+      self.run_action(scroll_action)
+
   def test_scroll_js_selector_config(self) -> None:
     scroll_action = ScrollAction.create(
       InputSource.JS,

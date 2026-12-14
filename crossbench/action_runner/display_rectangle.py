@@ -76,3 +76,11 @@ class DisplayRectangle:
   @property
   def middle(self) -> Point:
     return Point(self.mid_x, self.mid_y)
+
+  def intersection(self, other: DisplayRectangle) -> DisplayRectangle:
+    # Returns an empty (falsy) rectangle if there is no overlap.
+    left = max(self.left, other.left)
+    top = max(self.top, other.top)
+    width = max(0, min(self.right, other.right) - left)
+    height = max(0, min(self.bottom, other.bottom) - top)
+    return DisplayRectangle(Point(left, top), width, height)
