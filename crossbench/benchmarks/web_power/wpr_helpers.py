@@ -41,8 +41,8 @@ class WprBannerDismisser:
       4. The target URL (e.g. "https://www.cnn.com") is the URL of the page to
          dismiss the banner on.
 
-    The banner dismisser uses a MutationObserver to wait for the element
-    to appear on the page and click it.
+    The banner dismisser waits for the page load event and uses a
+    MutationObserver to wait for the element to appear on the page and click it.
   """
 
   @classmethod

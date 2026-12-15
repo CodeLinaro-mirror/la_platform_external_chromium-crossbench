@@ -41,6 +41,24 @@ class WprBannerDismisserTestCase(unittest.TestCase):
     self.assertIn('const ELEMENT_ROLE = "button";', js_payload)
     self.assertIn('const ELEMENT_TEXT = "Agree";', js_payload)
 
+  def test_dismisser_guards_duplicate_injection_before_load(self) -> None:
+    metadata = 'Dismisser target: a,button,"Agree",https://www.cnn.com/'
+    res = WprBannerDismisser.create_rules(metadata)
+    self.assertIsNotNone(res)
+    js_payload, _ = res
+    entry_block = js_payload[
+      js_payload.index("if (self.__DISMISS_BANNERS_INJECTED)") :
+    ]
+    else_pos = entry_block.index("} else {")
+    guard_pos = entry_block.index("self.__DISMISS_BANNERS_INJECTED = true;")
+    ready_pos = entry_block.index("document.readyState === 'complete'")
+    load_pos = entry_block.index(
+      "self.addEventListener('load', __dismissBanners, {once: true});"
+    )
+    self.assertLess(else_pos, guard_pos)
+    self.assertLess(guard_pos, ready_pos)
+    self.assertLess(guard_pos, load_pos)
+
   def test_create_rules_without_role(self) -> None:
     metadata = (
       "Main URL: https://www.allrecipes.com\n"

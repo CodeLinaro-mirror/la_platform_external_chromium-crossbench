@@ -10,8 +10,6 @@ function __dismissBanners() {
   const ELEMENT_ROLE = INJECTED_ROLE;
   const ELEMENT_TEXT = INJECTED_TEXT;
 
-  self.__DISMISS_BANNERS_INJECTED = true;
-
   const findAndClick = (observer) => {
     const selector =
         ELEMENT_ROLE ? `${ELEMENT_TYPE}[role="${ELEMENT_ROLE}"]` : ELEMENT_TYPE;
@@ -41,8 +39,14 @@ if (typeof self === 'object' && self) {
   if (self.__DISMISS_BANNERS_INJECTED) {
     // Script already injected.
   } else {
-    // Call it immediately; the observer handles the waiting.
-    __dismissBanners();
+    self.__DISMISS_BANNERS_INJECTED = true;
+    // Wait until window load so clicking consent buttons that trigger a reload
+    // does not abort in-flight page subresources.
+    if (document.readyState === 'complete') {
+      __dismissBanners();
+    } else {
+      self.addEventListener('load', __dismissBanners, {once: true});
+    }
   }
 } else {
   // Environment lacks 'self' global (e.g. Node.js); skipping overrides.
