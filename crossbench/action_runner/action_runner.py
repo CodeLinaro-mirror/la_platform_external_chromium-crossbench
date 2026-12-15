@@ -873,6 +873,7 @@ class ActionRunner:
         waypoints=action.waypoints,
         duration=action.duration,
         source_device=action.source_device,
+        button=action.button,
       )
 
   def raw_input(self, action: i_action.RawInputAction) -> None:
@@ -897,12 +898,18 @@ class ActionRunner:
     self.browser_platform.inject_input_events(source_device, events)
 
   def _inject_mouse_move(
-    self, waypoints: Sequence[Point], duration: dt.timedelta, source_device: str
+    self,
+    waypoints: Sequence[Point],
+    duration: dt.timedelta,
+    source_device: str,
+    button: ButtonClick | None = None,
   ) -> None:
     polling_rate_hz = self._get_polling_rate_hz(
       source_device, default_rate_hz=DEFAULT_MOUSE_POLLING_RATE_HZ
     )
-    events = self._get_mouse_move_events(waypoints, duration, polling_rate_hz)
+    events = self._get_mouse_move_events(
+      waypoints, duration, polling_rate_hz, button=button
+    )
     self.browser_platform.inject_input_events(source_device, events)
 
   def _get_polling_rate_hz(
@@ -920,6 +927,7 @@ class ActionRunner:
     waypoints: Sequence[Point],
     duration: dt.timedelta,
     polling_rate_hz: int,
+    button: ButtonClick | None = None,
   ) -> list[InputEvent]:
     assert len(waypoints) >= 2
     points = np.array([(p.x, p.y) for p in waypoints], dtype=float)
@@ -938,6 +946,9 @@ class ActionRunner:
 
     prev_time = dt.timedelta()
     events: list[InputEvent] = [MouseMoveEvent(position=waypoints[0])]
+    if button is not None:
+      events.append(WaitEvent(duration=DEFAULT_CLICK_DURATION))
+      events.append(MouseButtonEvent(button=button, is_down=True))
     for step in range(1, num_steps + 1):
       target_time = (duration * step) // num_steps
       if wait := target_time - prev_time:
@@ -946,6 +957,9 @@ class ActionRunner:
       events.append(
         MouseMoveEvent(position=Point(int(xs[step]), int(ys[step])))
       )
+    if button is not None:
+      events.append(WaitEvent(duration=DEFAULT_CLICK_DURATION))
+      events.append(MouseButtonEvent(button=button, is_down=False))
 
     return events
 

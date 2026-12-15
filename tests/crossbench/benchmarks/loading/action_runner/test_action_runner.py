@@ -1264,6 +1264,29 @@ class ActionRunnerInputTestCase(ActionRunnerTestCase):
       expected_device_name="default_mouse",
     )
 
+  def test_mouse_move_with_button_click_and_drag(self) -> None:
+    mouse_drag_action = MouseMoveAction.create(
+      waypoints=(Point(10, 20), Point(110, 20)),
+      duration=dt.timedelta(milliseconds=16),
+      button=ButtonClick.LEFT,
+    )
+    self.run_action(mouse_drag_action)
+
+    self.assert_input_events_injected(
+      [
+        MouseMoveEvent(Point(10, 20)),
+        WaitEvent(duration=DEFAULT_CLICK_DURATION),
+        MouseButtonEvent(button=ButtonClick.LEFT, is_down=True),
+        WaitEvent(duration=dt.timedelta(microseconds=8000)),
+        MouseMoveEvent(Point(60, 20)),
+        WaitEvent(duration=dt.timedelta(microseconds=8000)),
+        MouseMoveEvent(Point(110, 20)),
+        WaitEvent(duration=DEFAULT_CLICK_DURATION),
+        MouseButtonEvent(button=ButtonClick.LEFT, is_down=False),
+      ],
+      expected_device_name="default_mouse",
+    )
+
   def test_scroll_touch_window_down(self) -> None:
     scroll_action = ScrollAction.create(
       InputSource.TOUCH, distance=100, duration=dt.timedelta(milliseconds=50)

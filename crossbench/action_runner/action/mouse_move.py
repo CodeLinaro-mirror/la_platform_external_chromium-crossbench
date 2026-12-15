@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, ClassVar, Self, override
 from crossbench.action_runner.action.action import ACTION_TIMEOUT
 from crossbench.action_runner.action.action_type import ActionType
 from crossbench.action_runner.action.base_duration import DurationAction
+from crossbench.action_runner.action.enums import ButtonClick
 from crossbench.action_runner.virtual_device.all import DEFAULT_VIRTUAL_DEVICES
 from crossbench.benchmarks.loading.input_source import InputSource
 from crossbench.benchmarks.loading.point import Point
@@ -25,11 +26,16 @@ if TYPE_CHECKING:
 
 @dataclasses.dataclass(frozen=True, eq=False)
 class MouseMoveAction(DurationAction):
-  """Moves the mouse cursor along a sequence of waypoints over a duration."""
+  """Moves the mouse cursor along a sequence of waypoints over a duration.
+
+  When `button` is set, holds that mouse button down across the move
+  (click-and-drag) and releases it at the final waypoint.
+  """
 
   TYPE: ClassVar[ActionType] = ActionType.MOUSE_MOVE
 
   waypoints: tuple[Point, ...] = ()
+  button: ButtonClick | None = dataclasses.field(default=None, kw_only=True)
   source_device: str = dataclasses.field(
     default=DEFAULT_VIRTUAL_DEVICES[InputSource.MOUSE].name, kw_only=True
   )
@@ -40,6 +46,7 @@ class MouseMoveAction(DurationAction):
     cls: type[Self],
     waypoints: Iterable[Point] = (),
     duration: dt.timedelta = dt.timedelta(),
+    button: ButtonClick | None = None,
     source_device: str = DEFAULT_VIRTUAL_DEVICES[InputSource.MOUSE].name,
     timeout: dt.timedelta = ACTION_TIMEOUT,
     index: int = 0,
@@ -47,6 +54,7 @@ class MouseMoveAction(DurationAction):
     return cls(
       waypoints=tuple(waypoints),
       duration=duration,
+      button=button,
       source_device=source_device,
       timeout=timeout,
       index=index,
@@ -63,6 +71,16 @@ class MouseMoveAction(DurationAction):
       type=Point,
       is_list=True,
       required=True,
+    )
+    parser.add_argument(
+      "button",
+      type=ButtonClick,
+      choices=ButtonClick,
+      required=False,
+      help=(
+        "Optional mouse button ('left', 'right', 'middle') to hold down "
+        "while moving across waypoints (click-and-drag)."
+      ),
     )
     parser.add_argument(
       "source_device",
@@ -90,5 +108,7 @@ class MouseMoveAction(DurationAction):
   def to_json(self) -> JsonDict:
     details = super().to_json()
     details["waypoints"] = [point.to_json() for point in self.waypoints]
+    if button := self.button:
+      details["button"] = str(button)
     details["source_device"] = self.source_device
     return details

@@ -729,6 +729,7 @@ class AgentDriverTestCase(ActionRunnerTestCase):
         MouseMoveAction.parse_dict(
           {
             "action": "mouse_move",
+            "button": "left",
             "waypoints": [
               {
                 "x": 500,
@@ -748,6 +749,7 @@ class AgentDriverTestCase(ActionRunnerTestCase):
         )
       ),
     )
+    self.assertEqual(str(scaled_mouse_move.button), "left")
     self.assertEqual(
       scaled_mouse_move.waypoints,
       (

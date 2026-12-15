@@ -1745,6 +1745,8 @@ class ActionTestCase(CrossbenchFakeFsTestCase):
       action.waypoints,
       (Point(100, 200), Point(300, 400), Point(100, 200)),
     )
+    self.assertIsNone(action.button)
+    self.assertNotIn("button", action.to_json())
     self.assertEqual(action.duration, dt.timedelta(milliseconds=500))
     self.assertEqual(action.source_device, "default_mouse")
     action.validate()
@@ -1752,6 +1754,22 @@ class ActionTestCase(CrossbenchFakeFsTestCase):
     action_2 = MouseMoveAction.parse_dict(dict(action.to_json()))
     self.assertEqual(action, action_2)
     action_2.validate()
+
+  def test_parse_mouse_move_with_button(self) -> None:
+    for button in (ButtonClick.LEFT, ButtonClick.RIGHT, ButtonClick.MIDDLE):
+      with self.subTest(button=str(button)):
+        action = MouseMoveAction.parse_dict(
+          {
+            "action": "mouse_move",
+            "button": str(button),
+            "waypoints": [{"x": 100, "y": 200}, {"x": 300, "y": 400}],
+            "duration": "500ms",
+          }
+        )
+        self.assertEqual(action.button, button)
+        self.assertEqual(action.to_json()["button"], str(button))
+        action_2 = MouseMoveAction.parse_dict(dict(action.to_json()))
+        self.assertEqual(action, action_2)
 
   def test_parse_mouse_move_aliases(self) -> None:
     for alias in ("points", "positions", "path", "coordinates"):
@@ -1811,6 +1829,15 @@ class ActionTestCase(CrossbenchFakeFsTestCase):
               "y": 20,
             }
           ],
+          "duration": "500ms",
+        }
+      )
+    with self.assertRaises(ValueError):
+      MouseMoveAction.parse_dict(
+        {
+          "action": "mouse_move",
+          "button": "invalid_button",
+          "waypoints": [{"x": 10, "y": 20}, {"x": 30, "y": 40}],
           "duration": "500ms",
         }
       )
