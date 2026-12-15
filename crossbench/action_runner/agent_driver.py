@@ -103,6 +103,10 @@ class AgentDriver:
   def episode_dir(self) -> pth.LocalPath:
     return self._episode_dir
 
+  @property
+  def client(self) -> LlmConversationClient:
+    return self._client
+
   def _format_episode_id(self) -> str:
     prefix = f"episode_{self._episode_index:03d}"
     if self._info_stack:
@@ -187,8 +191,12 @@ class AgentDriver:
     )
 
   def _create_default_client(self) -> LlmConversationClient:
+    extra_system_prompt = ""
+    if system_prompt := self._action.system_prompt:
+      extra_system_prompt = f"\n{system_prompt.strip()}\n"
     system_instruction = self._system_instruction_template.substitute(
-      prompt=self._action.prompt
+      system_prompt=extra_system_prompt,
+      prompt=self._action.prompt.strip(),
     )
     return LlmConversationClient(
       model=self._action.model,

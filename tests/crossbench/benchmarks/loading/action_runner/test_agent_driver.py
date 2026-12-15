@@ -877,11 +877,33 @@ class AgentDriverTestCase(ActionRunnerTestCase):
       driver._client._config.thinking_config.thinking_budget, 128
     )
     self.assertIsNone(driver._client._api_key)
-    rendered_instruction = str(driver._client._config.system_instruction)
-    self.assertIn("Default client prompt", rendered_instruction)
+    rendered_instruction = driver.client.system_instruction
+    self.assertIn(
+      "device display resolution.\n\nTask instructions:\nDefault client prompt",
+      rendered_instruction,
+    )
     self.assertNotIn("$prompt", rendered_instruction)
+    self.assertNotIn("${system_prompt}", rendered_instruction)
     self.assertIn('{"action": "click"', rendered_instruction)
     self.assertIn('{"action": "scroll"', rendered_instruction)
+
+    action_with_system_prompt = AgentAction.parse_dict(
+      {
+        "action": "agent",
+        "system_prompt": "## Background Reference\nDesktop shortcuts.",
+        "prompt": "Default client prompt",
+      }
+    )
+    driver_with_sys = AgentDriver(
+      self.action_runner, self.mock_run, action_with_system_prompt
+    )
+    rendered_with_sys = driver_with_sys.client.system_instruction
+    self.assertIn(
+      "device display resolution.\n\n"
+      "## Background Reference\nDesktop shortcuts.\n\n"
+      "Task instructions:\nDefault client prompt",
+      rendered_with_sys,
+    )
 
     self.mock_run.story_secrets = Secrets.parse({"ai": "secret-ai-key"})
     driver_with_key = AgentDriver(self.action_runner, self.mock_run, action)

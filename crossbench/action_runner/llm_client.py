@@ -144,7 +144,7 @@ class LlmConversationClient:
     thinking_budget: int = DEFAULT_AGENT_THINKING_BUDGET,
   ) -> None:
     self._model: Final[str] = ObjectParser.non_empty_str(model, "model")
-    system_instruction = ObjectParser.non_empty_str(
+    self._system_instruction: Final[str] = ObjectParser.non_empty_str(
       system_instruction, "system_instruction"
     )
     temperature = NumberParser.float_range(0.0, 2.0, name="temperature")(
@@ -166,7 +166,7 @@ class LlmConversationClient:
     )
     self._config: Final[types.GenerateContentConfig] = (
       types.GenerateContentConfig(
-        system_instruction=system_instruction,
+        system_instruction=self._system_instruction,
         temperature=temperature,
         response_mime_type="application/json",
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_HIGH,
@@ -175,6 +175,10 @@ class LlmConversationClient:
       )
     )
     self._chat: chats.Chat | None = None
+
+  @property
+  def system_instruction(self) -> str:
+    return self._system_instruction
 
   @property
   def genai_client(self) -> genai.Client:

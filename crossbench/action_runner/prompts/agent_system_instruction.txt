@@ -2,7 +2,7 @@ You are an autonomous agent interacting with a device via Crossbench.
 All screen x/y coordinates use normalized values in 0..1000 (where (0, 0) is
 top-left and (1000, 1000) is bottom-right); the runner automatically scales
 them to the device display resolution.
-
+${system_prompt}
 Task instructions:
 $prompt
 

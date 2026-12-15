@@ -2216,6 +2216,114 @@ class ActionTestCase(CrossbenchFakeFsTestCase):
         }
       )
 
+  def test_parse_agent_prompt_from_file(self) -> None:
+    prompt_file = self.create_file(
+      "/prompts/task.md", contents="# Task\nVisit example.com\n"
+    )
+    action = AgentAction.parse_dict(
+      {
+        "action": "agent",
+        "prompt": str(prompt_file),
+      }
+    )
+    self.assertEqual(action.prompt, "# Task\nVisit example.com\n")
+    self.assertIsNone(action.system_prompt)
+    action.validate()
+
+    action_json: dict[str, object] = dict(action.to_json())
+    self.assertEqual(action_json["prompt"], "# Task\nVisit example.com\n")
+    self.assertNotIn("system_prompt", action_json)
+    self.assertEqual(action, AgentAction.parse_dict(action_json))
+
+  def test_parse_agent_system_prompt_inline_and_file(self) -> None:
+    system_file = self.create_file(
+      "/prompts/platform.md", contents="## Platform Rules\nUse mouse.\n"
+    )
+    action = AgentAction.parse_dict(
+      {
+        "action": "agent",
+        "system_prompt": str(system_file),
+        "prompt": "Open example.com",
+      }
+    )
+    self.assertEqual(action.prompt, "Open example.com")
+    self.assertEqual(action.system_prompt, "## Platform Rules\nUse mouse.\n")
+    action.validate()
+
+    action_json: dict[str, object] = dict(action.to_json())
+    self.assertEqual(
+      action_json["system_prompt"], "## Platform Rules\nUse mouse.\n"
+    )
+    self.assertEqual(action, AgentAction.parse_dict(action_json))
+
+    inline_action = AgentAction.parse_dict(
+      {
+        "action": "agent",
+        "system_prompt": "Inline context",
+        "prompt": "Open example.com",
+      }
+    )
+    self.assertEqual(inline_action.system_prompt, "Inline context")
+    self.assertEqual(
+      inline_action, AgentAction.parse_dict(dict(inline_action.to_json()))
+    )
+
+  def test_parse_agent_prompt_file_errors(self) -> None:
+    empty_file = self.create_file("/prompts/empty.md", contents="")
+    whitespace_file = self.create_file("/prompts/ws.md", contents="   \n")
+
+    with self.assertRaises(ValueError):
+      AgentAction.parse_dict({"action": "agent", "prompt": str(empty_file)})
+
+    with self.assertRaises(ValueError):
+      AgentAction.parse_dict(
+        {"action": "agent", "prompt": str(whitespace_file)}
+      )
+
+    with self.assertRaises(ValueError):
+      AgentAction.parse_dict(
+        {"action": "agent", "prompt": "/prompts/missing.md"}
+      )
+
+    with self.assertRaises(ValueError):
+      AgentAction.parse_dict(
+        {
+          "action": "agent",
+          "prompt": "Inline",
+          "system_prompt": str(empty_file),
+        }
+      )
+
+  def test_parse_agent_relative_paths_in_page_config(self) -> None:
+    self.create_file(
+      "/cuj/prompts/system.md", contents="## Background\nDesktop rules.\n"
+    )
+    self.create_file("/cuj/prompts/task.md", contents="Open example.com\n")
+    config_file = self.create_file(
+      "/cuj/page-config.hjson",
+      contents="""
+      {
+        pages: {
+          demo: {
+            actions: [
+              {
+                action: agent
+                system_prompt: ./prompts/system.md
+                prompt: ./prompts/task.md
+              }
+            ]
+          }
+        }
+      }
+      """,
+    )
+    pages_config = PagesConfig.parse(config_file)
+    action = pages_config.pages[0].blocks[0].actions[0]
+    self.assertIsInstance(action, AgentAction)
+    assert isinstance(action, AgentAction)
+    self.assertEqual(action.system_prompt, "## Background\nDesktop rules.\n")
+    self.assertEqual(action.prompt, "Open example.com\n")
+
   def test_all_actions_validate_on_init(self):
     for action_cls in ACTIONS_TUPLE:
       with self.subTest(action_cls=action_cls.__name__):

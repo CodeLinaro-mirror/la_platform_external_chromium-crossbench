@@ -38,6 +38,7 @@ class AgentAction(BaseDurationAction):
   TYPE: ClassVar[ActionType] = ActionType.AGENT
 
   prompt: str = ""
+  system_prompt: str | None = None
   model: str = DEFAULT_AGENT_MODEL
   temperature: float = DEFAULT_AGENT_TEMPERATURE
   max_steps: int = DEFAULT_AGENT_MAX_STEPS
@@ -63,9 +64,20 @@ class AgentAction(BaseDurationAction):
     parser.add_default_argument(
       "prompt",
       aliases=("instructions", "goal"),
-      type=ObjectParser.non_empty_str,
+      type=ObjectParser.str_or_file_contents,
       required=True,
-      help="Natural-language task instructions for the agent.",
+      help=(
+        "Natural-language task instructions for the agent, or a path to a "
+        "text/markdown file containing them."
+      ),
+    )
+    parser.add_argument(
+      "system_prompt",
+      type=ObjectParser.str_or_file_contents,
+      help=(
+        "Additional background/platform context prepended to task "
+        "instructions, or a path to a text/markdown file containing it."
+      ),
     )
     parser.add_argument(
       "model",
@@ -130,8 +142,12 @@ class AgentAction(BaseDurationAction):
   @override
   def validate(self) -> None:
     super().validate()
-    if not self.prompt:
+    if not self.prompt.strip():
       raise ValueError(f"{self}.prompt is missing")
+    if (
+      system_prompt := self.system_prompt
+    ) is not None and not system_prompt.strip():
+      raise ValueError(f"{self}.system_prompt must be non-empty")
     if not self.model:
       raise ValueError(f"{self}.model is missing")
     NumberParser.float_range(0.0, 2.0, name="temperature")(self.temperature)
@@ -150,6 +166,8 @@ class AgentAction(BaseDurationAction):
   def to_json(self) -> JsonDict:
     details = super().to_json()
     details["prompt"] = self.prompt
+    if system_prompt := self.system_prompt:
+      details["system_prompt"] = system_prompt
     details["model"] = self.model
     details["temperature"] = self.temperature
     details["max_steps"] = self.max_steps
