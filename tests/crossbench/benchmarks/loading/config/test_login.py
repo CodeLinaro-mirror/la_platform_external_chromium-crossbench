@@ -274,8 +274,11 @@ class AndroidOsLoginTestCase(ActionRunnerTestCase):
       }
     )
     mock_ui = mock.MagicMock()
-    avatar_obj = mock.MagicMock(description="Signed out. Sign in.")
+    avatar_obj = mock.MagicMock(description="Signed out. Sign in.", exists=True)
     avatar_obj.click.return_value = True
+    signin_prompt_obj = mock.MagicMock()
+    signin_prompt_obj.wait.exists.return_value = True
+    menu_signin_obj = mock.MagicMock(exists=False)
     continue_obj = mock.MagicMock()
     continue_obj.wait.click.return_value = True
     history_sync_obj = mock.MagicMock()
@@ -285,8 +288,14 @@ class AndroidOsLoginTestCase(ActionRunnerTestCase):
 
     def fake_ui(**kwargs: object) -> mock.MagicMock:
       pattern = str(kwargs.get("resourceIdMatches", ""))
-      if "optional_toolbar_button" in pattern:
+      if "avatar_button" in pattern:
         return avatar_obj
+      if (
+        "account_menu_signin_button|account_picker_selected_account" in pattern
+      ):
+        return signin_prompt_obj
+      if "account_menu_signin_button" in pattern:
+        return menu_signin_obj
       if "account_picker_continue_as_button" in pattern:
         return continue_obj
       if "history_sync" in pattern:
@@ -316,8 +325,189 @@ class AndroidOsLoginTestCase(ActionRunnerTestCase):
     mock_provision.assert_called_once_with(self.secret)
     self.assertEqual(self.browser.url_list, ["chrome://newtab/"])
     avatar_obj.click.assert_called_once_with()
+    menu_signin_obj.click.assert_not_called()
     continue_obj.wait.click.assert_called_once()
     decline_obj.wait.click.assert_called_once()
+
+  def test_google_os_login_clicks_account_menu_signin_button(self) -> None:
+    config = PagesConfig.parse(
+      {
+        "pages": {
+          "OS Login Story": {
+            "login": "google-os",
+            "actions": [{"action": "get", "url": "https://www.google.com"}],
+          }
+        }
+      }
+    )
+    mock_ui = mock.MagicMock()
+    avatar_obj = mock.MagicMock(
+      description="Signed out. Opens options to sign in.", exists=True
+    )
+    avatar_obj.click.return_value = True
+    signin_prompt_obj = mock.MagicMock()
+    signin_prompt_obj.wait.exists.return_value = True
+    menu_signin_obj = mock.MagicMock(exists=True)
+    menu_signin_obj.click.return_value = True
+    selected_account_obj = mock.MagicMock()
+    selected_account_obj.wait.exists.return_value = True
+    continue_obj = mock.MagicMock()
+    continue_obj.wait.click.return_value = True
+    history_sync_obj = mock.MagicMock()
+    history_sync_obj.wait.exists.return_value = True
+    decline_obj = mock.MagicMock()
+    decline_obj.wait.click.return_value = True
+
+    def fake_ui(**kwargs: object) -> mock.MagicMock:
+      pattern = str(kwargs.get("resourceIdMatches", ""))
+      if "avatar_button" in pattern:
+        return avatar_obj
+      if (
+        "account_menu_signin_button|account_picker_selected_account" in pattern
+      ):
+        return signin_prompt_obj
+      if "account_menu_signin_button" in pattern:
+        return menu_signin_obj
+      if "account_picker_selected_account" in pattern:
+        return selected_account_obj
+      if "account_picker_continue_as_button" in pattern:
+        return continue_obj
+      if "history_sync" in pattern:
+        return history_sync_obj
+      if "button_secondary" in pattern:
+        return decline_obj
+      return mock.MagicMock()
+
+    mock_ui.side_effect = fake_ui
+    mock_ui.find.return_value = []
+    mock_ad = mock.MagicMock(ui=mock_ui)
+    mock_ctx = mock.MagicMock()
+    mock_ctx.__enter__.return_value = mock_ad
+
+    with (
+      mock.patch.object(
+        self.adb_platform, "provision_google_account"
+      ) as mock_provision,
+      mock.patch.object(
+        self.adb_platform, "uiautomator_device", return_value=mock_ctx
+      ),
+      mock.patch.object(self.adb_platform, "sleep"),
+    ):
+      assert config.pages[0].login is not None
+      config.pages[0].login.run_with(self.action_runner)
+
+    mock_provision.assert_called_once_with(self.secret)
+    avatar_obj.click.assert_called_once_with()
+    menu_signin_obj.click.assert_called_once_with()
+    selected_account_obj.wait.exists.assert_called_once()
+    continue_obj.wait.click.assert_called_once()
+    decline_obj.wait.click.assert_called_once()
+
+  def test_google_os_login_raises_if_account_picker_has_no_os_account(
+    self,
+  ) -> None:
+    config = PagesConfig.parse(
+      {
+        "pages": {
+          "OS Login Story": {
+            "login": "google-os",
+            "actions": [{"action": "get", "url": "https://www.google.com"}],
+          }
+        }
+      }
+    )
+    mock_ui = mock.MagicMock()
+    avatar_obj = mock.MagicMock(
+      description="Signed out. Opens options to sign in.", exists=True
+    )
+    avatar_obj.click.return_value = True
+    signin_prompt_obj = mock.MagicMock()
+    signin_prompt_obj.wait.exists.return_value = True
+    menu_signin_obj = mock.MagicMock(exists=True)
+    menu_signin_obj.click.return_value = True
+    selected_account_obj = mock.MagicMock()
+    selected_account_obj.wait.exists.return_value = False
+    continue_obj = mock.MagicMock()
+
+    def fake_ui(**kwargs: object) -> mock.MagicMock:
+      pattern = str(kwargs.get("resourceIdMatches", ""))
+      if "avatar_button" in pattern:
+        return avatar_obj
+      if (
+        "account_menu_signin_button|account_picker_selected_account" in pattern
+      ):
+        return signin_prompt_obj
+      if "account_menu_signin_button" in pattern:
+        return menu_signin_obj
+      if "account_picker_selected_account" in pattern:
+        return selected_account_obj
+      if "account_picker_continue_as_button" in pattern:
+        return continue_obj
+      return mock.MagicMock()
+
+    mock_ui.side_effect = fake_ui
+    mock_ui.find.return_value = []
+    mock_ad = mock.MagicMock(ui=mock_ui)
+    mock_ctx = mock.MagicMock()
+    mock_ctx.__enter__.return_value = mock_ad
+
+    with (
+      mock.patch.object(self.adb_platform, "provision_google_account"),
+      mock.patch.object(
+        self.adb_platform, "uiautomator_device", return_value=mock_ctx
+      ),
+      self.assertRaisesRegex(
+        RuntimeError, "account picker did not show OS account"
+      ),
+    ):
+      assert config.pages[0].login is not None
+      config.pages[0].login.run_with(self.action_runner)
+
+    continue_obj.wait.click.assert_not_called()
+
+  def test_google_os_login_falls_back_to_optional_toolbar_button(self) -> None:
+    config = PagesConfig.parse(
+      {
+        "pages": {
+          "OS Login Story": {
+            "login": "google-os",
+            "actions": [{"action": "get", "url": "https://www.google.com"}],
+          }
+        }
+      }
+    )
+    mock_ui = mock.MagicMock()
+    wait_obj = mock.MagicMock()
+    avatar_obj = mock.MagicMock(exists=False)
+    optional_obj = mock.MagicMock(description="Signed in as ota@gmail.com")
+
+    def fake_ui(**kwargs: object) -> mock.MagicMock:
+      pattern = str(kwargs.get("resourceIdMatches", ""))
+      if "avatar_button|optional_toolbar_button" in pattern:
+        return wait_obj
+      if "avatar_button" in pattern:
+        return avatar_obj
+      if "optional_toolbar_button" in pattern:
+        return optional_obj
+      return mock.MagicMock()
+
+    mock_ui.side_effect = fake_ui
+    mock_ui.find.return_value = []
+    mock_ad = mock.MagicMock(ui=mock_ui)
+    mock_ctx = mock.MagicMock()
+    mock_ctx.__enter__.return_value = mock_ad
+
+    with (
+      mock.patch.object(self.adb_platform, "provision_google_account"),
+      mock.patch.object(
+        self.adb_platform, "uiautomator_device", return_value=mock_ctx
+      ),
+    ):
+      assert config.pages[0].login is not None
+      config.pages[0].login.run_with(self.action_runner)
+
+    wait_obj.wait.exists.assert_called_once()
+    optional_obj.click.assert_not_called()
 
   def test_web_google_login_ignores_account_util_apk_in_shared_secrets(
     self,

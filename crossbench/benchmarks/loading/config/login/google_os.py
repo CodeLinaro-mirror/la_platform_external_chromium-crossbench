@@ -125,15 +125,51 @@ class GoogleOsLogin(PresetLoginBlock):
     username: str,
   ) -> None:
     pkg = re.escape(package)
-    avatar = device.ui(
-      resourceIdMatches=rf"{pkg}:id/(optional_toolbar_button|avatar_button)"
+    avatar_or_optional = device.ui(
+      resourceIdMatches=rf"{pkg}:id/(avatar_button|optional_toolbar_button)"
     )
-    avatar.wait.exists(timeout=dt.timedelta(seconds=10), raise_error=True)
+    avatar_or_optional.wait.exists(
+      timeout=dt.timedelta(seconds=10), raise_error=True
+    )
+    avatar = device.ui(resourceIdMatches=rf"{pkg}:id/avatar_button")
+    if not avatar.exists:
+      avatar = device.ui(resourceIdMatches=rf"{pkg}:id/optional_toolbar_button")
     if username.lower() in (avatar.description or "").lower():
       logging.info("Chrome already signed into %s", username)
       return
     if not avatar.click():
       raise RuntimeError(f"Failed to click Chrome identity disc on {package}")
+    # On Chrome M160+ for Desktop Android (SigninButtonProfileMenu), clicking
+    # avatar_button opens an Account Menu popup with a "Sign in to Chrome"
+    # button (account_menu_signin_button) before the Account Picker dialog.
+    # Waiting for account_picker_selected_account (rather than
+    # account_picker_continue_as_button alone) also ensures the picker is in
+    # COLLAPSED_ACCOUNT_LIST rather than NO_ACCOUNTS, which reuses the same
+    # continue button ID for "Add account to device".
+    signin_prompt = device.ui(
+      resourceIdMatches=(
+        rf"{pkg}:id/"
+        r"(account_menu_signin_button|account_picker_selected_account)"
+      )
+    )
+    if not signin_prompt.wait.exists(timeout=dt.timedelta(seconds=10)):
+      raise RuntimeError(f"Failed to open Chrome sign-in prompt for {username}")
+    menu_signin_btn = device.ui(
+      resourceIdMatches=rf"{pkg}:id/account_menu_signin_button"
+    )
+    if menu_signin_btn.exists:
+      logging.info("Clicking 'Sign in to Chrome' in Chrome account menu.")
+      if not menu_signin_btn.click():
+        raise RuntimeError(
+          f"Failed to click Chrome account menu sign-in button for {username}"
+        )
+      selected_account = device.ui(
+        resourceIdMatches=rf"{pkg}:id/account_picker_selected_account"
+      )
+      if not selected_account.wait.exists(timeout=dt.timedelta(seconds=10)):
+        raise RuntimeError(
+          f"Chrome account picker did not show OS account for {username}"
+        )
     continue_btn = device.ui(
       resourceIdMatches=rf"{pkg}:id/account_picker_continue_as_button"
     )
