@@ -145,24 +145,25 @@ class PerfettoProbeContext(
     )
 
     if not self._perfetto_pid:
-      logging.warning(
-        "PERFETTO: cannot clone snapshot %s, session not active", local_name
+      raise RuntimeError(
+        f"PERFETTO: cannot clone snapshot {local_name}, session not active"
       )
-      return
 
+    # Write directly into result_path.parent (e.g. /data/misc/perfetto-traces/
+    # on Android) without mktemp -d, which fails with Permission denied on
+    # unrooted ADB shells.
+    snapshot_path: pth.AnyPath = (
+      self.result_path.parent / f"{self._file_prefix}_{local_name}"
+    )
     try:
-      with self.browser_platform.TemporaryDirectory(
-        dir=self.result_path.parent
-      ) as tmp_dir:
-        snapshot_path: pth.AnyPath = tmp_dir / local_name
-        self._clone(snapshot_path)
-        compressed_snapshot: pth.LocalPath = self._fetch_and_compress_snapshot(
-          snapshot_path, local_name
-        )
-      self._snapshots.append(compressed_snapshot)
-      logging.info("PERFETTO: cloned snapshot to %s", compressed_snapshot)
-    except (subprocess.SubprocessError, OSError, ValueError) as e:
-      logging.warning("PERFETTO: failed to clone snapshot %r: %s", label, e)
+      self._clone(snapshot_path)
+      compressed_snapshot: pth.LocalPath = self._fetch_and_compress_snapshot(
+        snapshot_path, local_name
+      )
+    finally:
+      self.browser_platform.rm(snapshot_path, missing_ok=True)
+    self._snapshots.append(compressed_snapshot)
+    logging.info("PERFETTO: cloned snapshot to %s", compressed_snapshot)
 
   def _clone(self, out_path: pth.AnyPath) -> None:
     clone_args: TupleCmdArgs

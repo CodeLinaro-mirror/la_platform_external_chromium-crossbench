@@ -562,10 +562,9 @@ class PerfettoProbeContextTestCase(
     )
     context.start()
 
-    tmp_dir: pth.LocalPath = run.out_dir / "tmp_snapshot"
-    self.fs.create_dir(tmp_dir)
     tmp_snapshot_file: pth.LocalPath = (
-      tmp_dir / "perfetto_snapshot_000_jank_1.trace.pb"
+      run.out_dir
+      / f"{context._file_prefix}_perfetto_snapshot_000_jank_1.trace.pb"
     )
     snapshot_file: pth.LocalPath = (
       run.out_dir / "perfetto_snapshot_000_jank_1.trace.pb"
@@ -582,9 +581,8 @@ class PerfettoProbeContextTestCase(
     platform.expect_sh("gzip", str(snapshot_file))
     self.fs.create_file(snapshot_file.with_suffix(".pb.gz"))
 
-    with mock.patch.object(platform, "mkdtemp", return_value=tmp_dir):
-      context.invoke(("step_1",), label="jank_1")
-    self.assertFalse(self.fs.exists(tmp_dir))
+    context.invoke(("step_1",), label="jank_1")
+    self.assertFalse(self.fs.exists(tmp_snapshot_file))
 
     context.stop()
     trace_file: pth.LocalPath = run.browser_platform.local_path(
@@ -599,6 +597,47 @@ class PerfettoProbeContextTestCase(
     self.assertEqual(len(result.perfetto_list), 1)
     mock_run = mock.Mock(results={probe: result})
     probe.log_run_result(mock_run)
+
+  def test_desktop_context_clone_snapshot_raises_on_failure(self):
+    trace_config = trace_config_pb2.TraceConfig()
+    trace_config.unique_session_name = "test_session"
+    probe = PerfettoProbe(trace_config=trace_config)
+    context, platform, _ = self._create_desktop_context(probe)
+    run = context.run
+
+    with self.assertRaises(RuntimeError):
+      context.invoke(("step_1",), label="inactive")
+
+    platform.expect_sh("tracebox", "traced", "traced_probes", result="")
+    context.setup()
+    platform.expect_sh(
+      "tracebox",
+      "perfetto",
+      "--background",
+      "--config",
+      str(run.out_dir / "perfetto_config.textproto"),
+      "--txt",
+      "--out",
+      str(run.out_dir / "perfetto.trace.pb"),
+      result="123",
+    )
+    context.start()
+
+    tmp_snapshot_file: pth.LocalPath = (
+      run.out_dir
+      / f"{context._file_prefix}_perfetto_snapshot_000_fail_1.trace.pb"
+    )
+    self.fs.create_file(tmp_snapshot_file, contents="partial")
+    with (
+      mock.patch.object(
+        context,
+        "_clone",
+        side_effect=subprocess.CalledProcessError(1, ["perfetto"]),
+      ),
+      self.assertRaises(subprocess.CalledProcessError),
+    ):
+      context.invoke(("step_1",), label="fail_1")
+    self.assertFalse(self.fs.exists(tmp_snapshot_file))
 
   def test_desktop_context_sampling_heap_profiler_config(self) -> None:
     textproto = """
