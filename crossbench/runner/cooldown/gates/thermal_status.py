@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
   from crossbench.config import ConfigParser
   from crossbench.plt.base import Platform
+  from crossbench.types import JsonDict
 
 
 class ThermalStatusCheck(CooldownCheck):
@@ -76,6 +77,12 @@ class ThermalStatusGate(CooldownGate):
         "Thermal status threshold is only supported on Android, "
         f"got {platform.name}"
       )
+
+  @override
+  def to_json(self) -> JsonDict:
+    details = super().to_json()
+    details["threshold"] = self.threshold.name.lower()
+    return details
 
   @override
   def create_check(self) -> CooldownCheck:

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
   from crossbench.config import ConfigParser
   from crossbench.plt.base import Platform
   from crossbench.runner.cooldown.config import CooldownConfig
+  from crossbench.types import JsonDict
 
 DEFAULT_IO_IDLE_WINDOW_SIZE: Final[int] = 60
 
@@ -108,6 +109,12 @@ class IoIdleGate(PosixCooldownGate):
         f"IoIdleGate window duration ({min_window_duration}) cannot "
         f"exceed timeout ({config.timeout})"
       )
+
+  @override
+  def to_json(self) -> JsonDict:
+    details = super().to_json()
+    details["window_size"] = self.window_size
+    return details
 
   @override
   def create_check(self) -> CooldownCheck:

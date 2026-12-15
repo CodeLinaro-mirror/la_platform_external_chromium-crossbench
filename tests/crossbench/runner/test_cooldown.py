@@ -5,6 +5,7 @@
 import argparse
 import contextlib
 import datetime as dt
+import json
 import unittest
 from unittest import mock
 
@@ -286,6 +287,59 @@ class CooldownConfigTestCase(unittest.TestCase):
       with self.subTest(invalid=invalid):
         with self.assertRaises(argparse.ArgumentTypeError):
           HalTemperatureGate.parse({"max_temp_c": invalid})
+
+  def test_to_json_round_trip(self) -> None:
+    configs = (
+      CooldownConfig.default(),
+      CooldownConfig(min_delay=dt.timedelta(), gates=()),
+      CooldownConfig.from_delay("input"),
+      CooldownConfig(
+        when=CooldownTiming.AFTER_BROWSER,
+        min_delay=dt.timedelta(milliseconds=500),
+        timeout=dt.timedelta(minutes=3),
+        poll_interval=dt.timedelta(milliseconds=250),
+        fan_boost=True,
+        gates=(
+          OsThrottledGate(),
+          ThermalStatusGate(threshold=ThermalStatus.MODERATE),
+          ThermalSteadyGate(
+            max_stddev_c=1.5, max_timeout_temp_c=40.0, window_size=20
+          ),
+          CpuIdleGate(),
+          IoIdleGate(window_size=15),
+          HalTemperatureGate(max_temp_c=34.5),
+        ),
+      ),
+    )
+    for config in configs:
+      with self.subTest(config=repr(config)):
+        data = config.to_json()
+        self.assertEqual(CooldownConfig.parse(data), config)
+        self.assertEqual(CooldownConfig.parse(json.dumps(data)), config)
+
+    self.assertEqual(
+      configs[-1].to_json(),
+      {
+        "when": "after_browser",
+        "min_delay": 0.5,
+        "timeout": 180.0,
+        "poll_interval": 0.25,
+        "fan_boost": True,
+        "gates": [
+          {"type": "os_throttled"},
+          {"type": "thermal_status", "threshold": "moderate"},
+          {
+            "type": "thermal_steady",
+            "max_stddev_c": 1.5,
+            "max_timeout_temp_c": 40.0,
+            "window_size": 20,
+          },
+          {"type": "cpu_idle"},
+          {"type": "io_idle", "window_size": 15},
+          {"type": "hal_temperature", "max_temp_c": 34.5},
+        ],
+      },
+    )
 
   def test_invalid_configs(self) -> None:
     with self.assertRaises(argparse.ArgumentTypeError):

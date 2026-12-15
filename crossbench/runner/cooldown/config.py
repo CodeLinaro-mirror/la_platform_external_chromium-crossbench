@@ -6,7 +6,7 @@ import argparse
 import dataclasses
 import datetime as dt
 import enum
-from typing import Final, Self, override
+from typing import TYPE_CHECKING, Final, Self, override
 
 from crossbench.config import ConfigEnum, ConfigObject, ConfigParser
 from crossbench.parse import DurationParser, ObjectParser
@@ -16,6 +16,9 @@ from crossbench.runner.cooldown.gates import (
   OsThrottledGate,
   ThermalStatusGate,
 )
+
+if TYPE_CHECKING:
+  from crossbench.types import JsonDict
 
 DEFAULT_COOLDOWN_GATES: Final[tuple[CooldownGate, ...]] = (OsThrottledGate(),)
 
@@ -148,3 +151,17 @@ class CooldownConfig(ConfigObject):
       ),
     )
     return parser
+
+  def to_json(self) -> JsonDict:
+    return {
+      "when": str(self.when),
+      "min_delay": (
+        "input"
+        if self.min_delay == dt.timedelta.max
+        else self.min_delay.total_seconds()
+      ),
+      "timeout": self.timeout.total_seconds(),
+      "poll_interval": self.poll_interval.total_seconds(),
+      "fan_boost": self.fan_boost,
+      "gates": [gate.to_json() for gate in self.gates],
+    }

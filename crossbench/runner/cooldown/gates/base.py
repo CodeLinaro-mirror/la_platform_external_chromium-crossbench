@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
   from crossbench.plt.base import Platform
   from crossbench.runner.cooldown.config import CooldownConfig
+  from crossbench.types import JsonDict
 
 
 class CooldownCheck(abc.ABC):
@@ -143,6 +144,9 @@ class CooldownGate(ConfigObject, metaclass=abc.ABCMeta):
   def validate_platform(self, platform: Platform) -> None:
     """Raises ValueError if this gate is unsupported on platform."""
     del platform
+
+  def to_json(self) -> JsonDict:
+    return {"type": str(self.TYPE)}
 
   @abc.abstractmethod
   def create_check(self) -> CooldownCheck:

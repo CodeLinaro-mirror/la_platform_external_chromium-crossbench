@@ -20,6 +20,7 @@ if TYPE_CHECKING:
   from crossbench.config import ConfigParser
   from crossbench.plt.base import Platform
   from crossbench.runner.cooldown.config import CooldownConfig
+  from crossbench.types import JsonDict
 
 DEFAULT_MAX_TEMP_STDDEV_C: Final[float] = 3.0
 DEFAULT_MAX_TIMEOUT_TEMP_C: Final[float] = 37.5
@@ -156,6 +157,14 @@ class ThermalSteadyGate(PosixCooldownGate):
         f"ThermalSteadyGate window duration ({min_window_duration}) cannot "
         f"exceed timeout ({config.timeout})"
       )
+
+  @override
+  def to_json(self) -> JsonDict:
+    details = super().to_json()
+    details["max_stddev_c"] = self.max_stddev_c
+    details["max_timeout_temp_c"] = self.max_timeout_temp_c
+    details["window_size"] = self.window_size
+    return details
 
   @override
   def create_check(self) -> CooldownCheck:

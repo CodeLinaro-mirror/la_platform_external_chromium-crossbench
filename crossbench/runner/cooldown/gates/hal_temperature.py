@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
   from crossbench.config import ConfigParser
   from crossbench.plt.base import Platform
+  from crossbench.types import JsonDict
 
 
 _MAX_CONSECUTIVE_UNAVAILABLE_READS: Final[int] = 3
@@ -123,6 +124,12 @@ class HalTemperatureGate(CooldownGate):
         f"HAL temperature gate is only supported on Android, got {platform.name}"
       )
     self._sensor_resolver.resolve(platform)
+
+  @override
+  def to_json(self) -> JsonDict:
+    details = super().to_json()
+    details["max_temp_c"] = self.max_temp_c
+    return details
 
   @override
   def create_check(self) -> CooldownCheck:
