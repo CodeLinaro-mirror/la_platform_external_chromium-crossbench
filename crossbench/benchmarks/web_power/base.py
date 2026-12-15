@@ -118,7 +118,7 @@ class WebPowerVersion(config.ConfigEnum):
 # Full a.b.c version for each selectable version. Shared, score-unaffecting
 # fixes bump C on every version listed here.
 _VERSION_PARTS: Final[Mapping[WebPowerVersion, VersionTriple]] = {
-  WebPowerVersion.V1_1: (1, 1, 18),
+  WebPowerVersion.V1_1: (1, 1, 19),
 }
 
 DEFAULT_VERSION: Final[WebPowerVersion] = WebPowerVersion.V1_1
