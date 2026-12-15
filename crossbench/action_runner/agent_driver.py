@@ -44,6 +44,9 @@ PROMPTS_DIR: Final[pth.LocalPath] = (
 SYSTEM_INSTRUCTION_TEMPLATE_PATH: Final[pth.LocalPath] = (
   PROMPTS_DIR / "agent_system_instruction.txt"
 )
+ACTIONS_REFERENCE_PATH: Final[pth.LocalPath] = (
+  PROMPTS_DIR / "agent_actions_reference.txt"
+)
 
 
 class AgentDriver:
@@ -190,6 +193,10 @@ class AgentDriver:
       SYSTEM_INSTRUCTION_TEMPLATE_PATH.read_text(encoding="utf-8")
     )
 
+  @functools.cached_property
+  def _actions_reference(self) -> str:
+    return ACTIONS_REFERENCE_PATH.read_text(encoding="utf-8").strip()
+
   def _create_default_client(self) -> LlmConversationClient:
     extra_system_prompt = ""
     if system_prompt := self._action.system_prompt:
@@ -197,6 +204,7 @@ class AgentDriver:
     system_instruction = self._system_instruction_template.substitute(
       system_prompt=extra_system_prompt,
       prompt=self._action.prompt.strip(),
+      actions_reference=self._actions_reference,
     )
     return LlmConversationClient(
       model=self._action.model,
