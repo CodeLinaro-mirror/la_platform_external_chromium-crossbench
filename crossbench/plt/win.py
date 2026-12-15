@@ -283,10 +283,15 @@ class WinPlatform(Platform):
 
   @override
   def symlink_or_copy(
-    self, src: pth.AnyPathLike, dst: pth.AnyPathLike
+    self,
+    src: pth.AnyPathLike,
+    dst: pth.AnyPathLike,
+    *,
+    relative: bool = False,
   ) -> pth.AnyPath:
     """Windows does not support symlinking without admin support.
     Copy files on windows but symlink everywhere else (see base Platform)."""
+    del relative
     self.assert_is_local()
     dst_path = self.path(dst)
     shutil.copy(os.fspath(self.path(src)), os.fspath(dst_path))

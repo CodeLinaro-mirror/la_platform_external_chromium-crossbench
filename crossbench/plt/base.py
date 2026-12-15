@@ -1139,13 +1139,20 @@ class Platform(abc.ABC):
     return dst_path
 
   def symlink_or_copy(
-    self, src: pth.AnyPathLike, dst: pth.AnyPathLike
+    self,
+    src: pth.AnyPathLike,
+    dst: pth.AnyPathLike,
+    *,
+    relative: bool = False,
   ) -> pth.AnyPath:
     """Windows does not support symlinking without admin support.
     Copy files on windows (see WinPlatform) but symlink everywhere else."""
     assert not self.is_win, "Unsupported operation 'symlink_or_copy' on windows"
     dst_path = self.local_path(dst)
-    dst_path.symlink_to(self.path(src))
+    target = self.path(src)
+    if relative:
+      target = pth.LocalPath(os.path.relpath(target, dst_path.parent))
+    dst_path.symlink_to(target)
     return dst_path
 
   def path(self, path: pth.AnyPathLike) -> pth.AnyPath:

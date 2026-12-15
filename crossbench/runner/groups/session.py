@@ -5,6 +5,7 @@
 import contextlib
 import enum
 import logging
+import os
 from typing import TYPE_CHECKING, Final, Iterable, Iterator, Sequence, override
 
 from crossbench.flags.js_flags import JSFlags
@@ -336,7 +337,12 @@ class BrowserSessionRunGroup(RunGroup, ResultOrigin):
       if self.is_single_run:
         # If there is a single run per session we reuse the run-dir.
         self.raw_session_dir.parent.mkdir(parents=True, exist_ok=True)
-        self.raw_session_dir.symlink_to(self.path)
+        relative_target = os.path.relpath(
+          self.path, self.raw_session_dir.parent
+        )
+        self.raw_session_dir.symlink_to(
+          relative_target, target_is_directory=True
+        )
 
   @contextlib.contextmanager
   def _start_network(self, is_dry_run: bool = False) -> Iterator[None]:

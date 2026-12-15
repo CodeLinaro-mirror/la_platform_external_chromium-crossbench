@@ -82,7 +82,9 @@ class TraceProcessorProbeContext(ProbeContext["TraceProcessorProbe"]):
       traces = list(self.run.results.all_traces())
       if len(traces) == 1:
         # Symlink the existing trace to save time and space
-        self.host_platform.symlink_or_copy(traces[0], self.merged_trace_path)
+        self.host_platform.symlink_or_copy(
+          traces[0], self.merged_trace_path, relative=True
+        )
       else:
         self.write_zip_file(self.merged_trace_path, traces)
     return LocalProbeResult(perfetto=(self.merged_trace_path,))
