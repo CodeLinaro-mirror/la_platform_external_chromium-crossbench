@@ -757,6 +757,7 @@ class Runner:
       self._setup_probes()
     with self._exceptions.annotate("Preparing Environment"):
       self._env.setup()
+      self._cooldown_runner.validate_env(self._env)
     with self._exceptions.annotate(
       f"Preparing Benchmark: {self._benchmark.NAME}"
     ):

@@ -11,6 +11,9 @@ from unittest import mock
 
 from crossbench import path as pth
 from crossbench.browsers.settings import Settings
+from crossbench.cli.config.env import ValidationMode
+from crossbench.env.base import ValidationError
+from crossbench.env.runner_env import RunnerEnv
 from crossbench.plt.base import CpuTicks
 from crossbench.plt.thermal import ThermalStatus
 from crossbench.runner.cooldown import (
@@ -385,13 +388,15 @@ class CooldownChecksTestCase(unittest.TestCase):
       CooldownConfig(gates=(ThermalSteadyGate(max_stddev_c=3.0),)),
       CooldownConfig(gates=(CpuIdleGate(),)),
       CooldownConfig(gates=(IoIdleGate(),)),
-      CooldownConfig(fan_boost=True),
     ):
       with self.assertRaises(ValueError):
         CooldownRunner(config).validate_platform(macos)
-    linux = LinuxMockPlatform()
-    with self.assertRaises(ValueError):
-      CooldownRunner(CooldownConfig(fan_boost=True)).validate_platform(linux)
+    # fan_boost is validated via RunnerEnv (soft env validation), not hard
+    # platform validation.
+    CooldownRunner(CooldownConfig(fan_boost=True)).validate_platform(macos)
+    CooldownRunner(CooldownConfig(fan_boost=True)).validate_platform(
+      LinuxMockPlatform()
+    )
 
   def test_thermal_steady_check_window_and_timeout_fallback(self) -> None:
     platform = LinuxMockPlatform()
@@ -524,10 +529,26 @@ class CooldownRunnerTestCase(BaseRunnerTestCase):
         in_memory_result_db=True,
       )
 
-  def test_fan_boost_platform_validation_chromeos_and_android_desktop(
+  def _make_env(
+    self,
+    browser_platform,
+    validation_mode: ValidationMode = ValidationMode.THROW,
+  ) -> RunnerEnv:
+    browser = mock.MagicMock(name="mock_browser")
+    browser.platform = browser_platform
+    return RunnerEnv(
+      self.platform,
+      self.out_dir,
+      browsers=[browser],
+      probes=[],
+      repetitions=1,
+      validation_mode=validation_mode,
+    )
+
+  def test_fan_boost_env_validation_chromeos_and_android_desktop(
     self,
   ) -> None:
-    runner = CooldownRunner(CooldownConfig(fan_boost=True))
+    cooldown_runner = CooldownRunner(CooldownConfig(fan_boost=True))
 
     desktop_adb = self._make_adb_platform()
     self.platform.expect_sh(
@@ -539,7 +560,7 @@ class CooldownRunnerTestCase(BaseRunnerTestCase):
       result="desktop\n",
     )
     self.assertTrue(desktop_adb.supports_fan_control)
-    runner.validate_platform(desktop_adb)
+    cooldown_runner.validate_env(self._make_env(desktop_adb))
 
     phone_adb = self._make_adb_platform()
     self.platform.expect_sh(
@@ -551,14 +572,66 @@ class CooldownRunnerTestCase(BaseRunnerTestCase):
       result="default\n",
     )
     self.assertFalse(phone_adb.supports_fan_control)
-    with self.assertRaises(ValueError):
-      runner.validate_platform(phone_adb)
+    with self.assertRaisesRegex(ValidationError, "fan_boost"):
+      cooldown_runner.validate_env(
+        self._make_env(phone_adb, ValidationMode.THROW)
+      )
+    with self.assertLogs(level="WARNING") as logs:
+      cooldown_runner.validate_env(
+        self._make_env(phone_adb, ValidationMode.WARN)
+      )
+    self.assertTrue(any("fan_boost" in msg for msg in logs.output))
+
+    # ValidationMode.SKIP returns early without querying ADB / fan control.
+    unprobed_adb = self._make_adb_platform()
+    cooldown_runner.validate_env(
+      self._make_env(unprobed_adb, ValidationMode.SKIP)
+    )
 
     cros_platform = ChromeOsSshMockPlatform(
       self.platform, host="cros-dut", port=22, ssh_port=22, ssh_user="root"
     )
     self.assertTrue(cros_platform.supports_fan_control)
-    runner.validate_platform(cros_platform)
+    cooldown_runner.validate_env(self._make_env(cros_platform))
+
+    for unsupported in (LinuxMockPlatform(), MacOsMockPlatform()):
+      with self.assertRaisesRegex(ValidationError, "fan_boost"):
+        cooldown_runner.validate_env(
+          self._make_env(unsupported, ValidationMode.THROW)
+        )
+
+  def test_runner_fan_boost_respects_env_validation_mode(self) -> None:
+    config = CooldownConfig(fan_boost=True, gates=())
+
+    def make_runner(name: str, mode: ValidationMode) -> Runner:
+      browser = MockChromeDev(
+        f"chrome-dev-{name}", settings=Settings(platform=self.platform)
+      )
+      return Runner(
+        self.out_dir / name,
+        browsers=[browser],
+        benchmark=self.benchmark,
+        platform=self.platform,
+        cooldown_config=config,
+        env_validation_mode=mode,
+        throw=True,
+        in_memory_result_db=True,
+      )
+
+    warn_runner = make_runner("warn", ValidationMode.WARN)
+    with self.assertLogs(level="WARNING") as logs:
+      warn_runner.run(is_dry_run=True)
+    self.assertTrue(any("fan_boost" in msg for msg in logs.output))
+
+    skip_runner = make_runner("skip", ValidationMode.SKIP)
+    skip_runner.run(is_dry_run=True)
+
+    throw_runner = make_runner("throw", ValidationMode.THROW)
+    with (
+      mock.patch.object(throw_runner.env, "setup"),
+      self.assertRaisesRegex(ValidationError, "fan_boost"),
+    ):
+      throw_runner.run(is_dry_run=True)
 
   def test_min_delay_and_os_throttled_recovery(self) -> None:
     runner = self.single_story_runner()

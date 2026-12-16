@@ -8,10 +8,12 @@ import logging
 import time
 from typing import TYPE_CHECKING, Final
 
+from crossbench.cli.config.env import ValidationMode
 from crossbench.cli.ui import ui
 from crossbench.runner.cooldown.config import CooldownConfig
 
 if TYPE_CHECKING:
+  from crossbench.env.runner_env import RunnerEnv
   from crossbench.plt.base import Platform
   from crossbench.runner.cooldown.gates import CooldownCheck
   from crossbench.runner.runner import Runner
@@ -30,12 +32,19 @@ class CooldownRunner:
     return self._config
 
   def validate_platform(self, platform: Platform) -> None:
-    if self._config.fan_boost and not platform.supports_fan_control:
-      raise ValueError(
-        f"Cooldown fan_boost is not supported on {platform.name}"
-      )
     for gate in self._config.gates:
       gate.validate_platform(platform)
+
+  def validate_env(self, env: RunnerEnv) -> None:
+    if not self._config.fan_boost:
+      return
+    if env.validation_mode == ValidationMode.SKIP:
+      return
+    for platform in dict.fromkeys(browser.platform for browser in env.browsers):
+      if not platform.supports_fan_control:
+        env.handle_warning(
+          f"Cooldown fan_boost is not supported on {platform.name}"
+        )
 
   def _wait_min_delay(self, runner: Runner) -> None:
     if not self._config.min_delay:
