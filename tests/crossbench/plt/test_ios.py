@@ -5,6 +5,7 @@
 import argparse
 import contextlib
 import datetime as dt
+import http.client
 import io
 import json
 import os
@@ -33,8 +34,14 @@ from crossbench.plt.version import PlatformVersion
 from crossbench.plt.wda import (
   LEGACY_ELEMENT_KEY,
   W3C_ELEMENT_KEY,
+  DispatchedGestureStatus,
+  GestureScheduleStatus,
+  ScheduledGesture,
+  TouchActionChain,
+  ViewportOffset,
   WDAClient,
   WDAError,
+  WDAUnsupportedError,
 )
 from tests import test_helper
 from tests.crossbench.mock_helper import MacOsMockPlatform, MockPlatformMixin
@@ -966,11 +973,22 @@ class IOsWdaTestCase(BaseIOsMockPlatformTestCase):
 
   def test_wda_webview_offset(self):
     wda = self._wda_with_session()
-    responses = [self._element("web-1"), self._value({"x": 0, "y": 140})]
+    responses = [
+      self._value({}),
+      self._element("web-1"),
+      self._value({"x": 0, "y": 140}),
+      self._value({}),
+    ]
     with mock.patch.object(wda, "_request", side_effect=responses) as request:
-      self.assertEqual(wda.webview_offset(), (0, 140))
+      self.assertEqual(wda.webview_offset(), ViewportOffset(0, 140))
     request.assert_has_calls(
       [
+        mock.call(
+          "POST",
+          "/session/test-session-123/appium/settings",
+          {"settings": {"snapshotMaxChildren": 500, "snapshotMaxDepth": 50}},
+          timeout=mock.ANY,
+        ),
         mock.call(
           "POST",
           "/session/test-session-123/element",
@@ -985,12 +1003,19 @@ class IOsWdaTestCase(BaseIOsMockPlatformTestCase):
           "/session/test-session-123/element/web-1/rect",
           timeout=mock.ANY,
         ),
+        mock.call(
+          "POST",
+          "/session/test-session-123/appium/settings",
+          {"settings": {"snapshotMaxChildren": 1, "snapshotMaxDepth": 1}},
+          timeout=mock.ANY,
+        ),
       ]
     )
 
   def test_wda_webview_offset_legacy_element_key(self):
     wda = self._wda_with_session()
     responses = [
+      self._value({}),
       self._element("web-2", key=LEGACY_ELEMENT_KEY),
       self._value(
         {
@@ -998,25 +1023,81 @@ class IOsWdaTestCase(BaseIOsMockPlatformTestCase):
           "y": 20,
         }
       ),
+      self._value({}),
     ]
     with mock.patch.object(wda, "_request", side_effect=responses):
-      self.assertEqual(wda.webview_offset(), (10, 20))
+      self.assertEqual(wda.webview_offset(), ViewportOffset(10, 20))
 
   def test_wda_webview_offset_without_webview(self):
     wda = self._wda_with_session()
-    with mock.patch.object(wda, "_request", return_value=self._value(None)):
-      self.assertIsNone(wda.webview_offset())
+    with (
+      mock.patch.object(
+        wda, "_request", return_value=self._value(None)
+      ) as request,
+      self.assertRaisesRegex(WDAError, "XCUIElementTypeWebView"),
+    ):
+      wda.webview_offset()
+    self.assertEqual(
+      request.call_args_list[-1].args[:3],
+      (
+        "POST",
+        "/session/test-session-123/appium/settings",
+        {"settings": {"snapshotMaxChildren": 1, "snapshotMaxDepth": 1}},
+      ),
+    )
 
   def test_wda_webview_offset_malformed_rect(self):
     wda = self._wda_with_session()
-    responses = [self._element("web-1"), self._value(1)]
-    with mock.patch.object(wda, "_request", side_effect=responses):
-      self.assertIsNone(wda.webview_offset())
+    responses = [
+      self._value({}),
+      self._element("web-1"),
+      self._value(1),
+      self._value({}),
+    ]
+
+    with (
+      mock.patch.object(wda, "_request", side_effect=responses),
+      self.assertRaisesRegex(WDAError, "Invalid WebView rect"),
+    ):
+      wda.webview_offset()
+
+  def test_wda_webview_offset_invalid_coords(self):
+    wda = self._wda_with_session()
+    for bad_rect in (
+      {"x": -5, "y": 10},
+      {"x": -0.5, "y": 10},
+      {"x": float("inf"), "y": 10},
+    ):
+      with self.subTest(bad_rect=bad_rect):
+        responses = [
+          self._value({}),
+          self._element("web-1"),
+          self._value(bad_rect),
+          self._value({}),
+        ]
+
+        with (
+          mock.patch.object(wda, "_request", side_effect=responses),
+          self.assertRaisesRegex(WDAError, "Invalid WebView rect"),
+        ):
+          wda.webview_offset()
 
   def test_wda_webview_offset_request_error(self):
     wda = self._wda_with_session()
-    with mock.patch.object(wda, "_request", side_effect=WDAError("boom")):
-      self.assertIsNone(wda.webview_offset())
+    responses = [self._value({}), WDAError("boom"), self._value({})]
+    with (
+      mock.patch.object(wda, "_request", side_effect=responses) as request,
+      self.assertRaisesRegex(WDAError, "boom"),
+    ):
+      wda.webview_offset()
+    self.assertEqual(
+      request.call_args_list[-1].args[:3],
+      (
+        "POST",
+        "/session/test-session-123/appium/settings",
+        {"settings": {"snapshotMaxChildren": 1, "snapshotMaxDepth": 1}},
+      ),
+    )
 
   def test_wda_find_element_text_with_prefix(self):
     wda = self._wda_with_session()
@@ -1618,6 +1699,277 @@ class IOsWdaTestCase(BaseIOsMockPlatformTestCase):
       with self.subTest(value=invalid_value):
         with self.assertRaisesRegex(AssertionError, "Invalid WDA value"):
           WDAClient._extract_session_id({"value": invalid_value})
+
+  def _http_error(
+    self,
+    code: int = 404,
+    reason: str = "Not Found",
+    body: bytes = b"{}",
+  ) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+      "http://localhost:8100/x",
+      code,
+      reason,
+      http.client.HTTPMessage(),
+      # pyrefly: ignore[bad-argument-type]
+      io.BytesIO(body),
+    )
+
+  def test_viewport_offset_rejects_negative(self) -> None:
+    with self.assertRaises(argparse.ArgumentTypeError):
+      ViewportOffset(x=-1, y=0)
+
+  def test_touch_action_chain_validation(self) -> None:
+    with self.assertRaises(ValueError):
+      TouchActionChain(start_x=10, start_y=20, moves=())
+    with self.assertRaises(argparse.ArgumentTypeError):
+      TouchActionChain.MoveStep(duration_ms=0, x=10, y=20)
+
+  def test_touch_action_chain_active_duration(self) -> None:
+    chain = TouchActionChain(
+      start_x=100,
+      start_y=500,
+      moves=(TouchActionChain.MoveStep(duration_ms=120, x=100, y=250),),
+    )
+
+    self.assertEqual(chain.active_duration, dt.timedelta(milliseconds=120))
+
+  def test_touch_action_chain_to_w3c_actions_with_initial_pause(self) -> None:
+    chain = TouchActionChain(
+      start_x=100,
+      start_y=500,
+      moves=(TouchActionChain.MoveStep(duration_ms=120, x=100, y=250),),
+      initial_pause_ms=50,
+    )
+
+    actions = chain.to_w3c_actions()
+
+    self.assertEqual(actions[0], {"type": "pause", "duration": 50})
+
+  def test_scheduled_gesture_validation(self) -> None:
+    chain = TouchActionChain(
+      start_x=100,
+      start_y=500,
+      moves=(TouchActionChain.MoveStep(duration_ms=120, x=100, y=250),),
+    )
+
+    with self.assertRaises(ValueError):
+      ScheduledGesture(start_delay=dt.timedelta(), finger_chains=())
+    with self.assertRaises(ValueError):
+      ScheduledGesture(
+        start_delay=dt.timedelta(),
+        finger_chains=(chain, chain, chain),
+      )
+
+  def test_scheduled_gesture_to_json_exact_ms(self) -> None:
+    chain = TouchActionChain(
+      start_x=100,
+      start_y=500,
+      moves=(TouchActionChain.MoveStep(duration_ms=120, x=100, y=250),),
+    )
+    gesture = ScheduledGesture(
+      start_delay=dt.timedelta(milliseconds=1001),
+      finger_chains=(chain,),
+    )
+
+    payload = gesture.to_json()
+
+    self.assertEqual(payload["offsetMs"], 1001.0)
+
+  def test_gesture_schedule_status_parse_dict_missing_done(self) -> None:
+    with self.assertRaises(ValueError):
+      GestureScheduleStatus.parse_dict({})
+
+  def test_gesture_schedule_status_parse_dict_gestures_defaults(self) -> None:
+    self.assertEqual(
+      GestureScheduleStatus.parse_dict({"done": True}),
+      GestureScheduleStatus(done=True, gestures=()),
+    )
+    self.assertEqual(
+      GestureScheduleStatus.parse_dict({"done": False, "gestures": None}),
+      GestureScheduleStatus(done=False, gestures=()),
+    )
+
+    for invalid_gestures in ({}, "", False):
+      with self.subTest(gestures=invalid_gestures):
+        with self.assertRaises(argparse.ArgumentTypeError):
+          GestureScheduleStatus.parse_dict(
+            {"done": True, "gestures": invalid_gestures}
+          )
+
+  def test_wda_prepare_scheduled_gestures_rejects_empty(self) -> None:
+    wda = self._wda_with_session()
+
+    with self.assertRaisesRegex(ValueError, "must not be empty"):
+      wda.prepare_scheduled_gestures([])
+
+  def test_wda_scheduled_gestures(self) -> None:
+    wda = self._wda_with_session()
+    recorded_requests: list[tuple[str, str, object]] = []
+    responses = iter(
+      (
+        self._value({"prepared": 1, "prepareMs": 12.5}),
+        self._value({"started": True, "gestures": 1}),
+        self._value(
+          {
+            "done": True,
+            "gestures": [
+              {
+                "offsetMs": 1500.0,
+                "dispatchedAtMs": 1501.0,
+                "completedAtMs": 1622.0,
+                "error": "synth warning",
+              }
+            ],
+          }
+        ),
+      )
+    )
+
+    def fake_urlopen(
+      req: urllib.request.Request, timeout: float = 0
+    ) -> io.BytesIO:
+      self.assertGreater(timeout, 0)
+      parsed = urllib.parse.urlparse(req.full_url)
+      assert req.data is None or isinstance(req.data, bytes)
+      body = json.loads(req.data.decode("utf-8")) if req.data else {}
+      recorded_requests.append((req.get_method(), parsed.path, body))
+      return io.BytesIO(json.dumps(next(responses)).encode("utf-8"))
+
+    gesture = ScheduledGesture(
+      start_delay=dt.timedelta(milliseconds=1500),
+      finger_chains=(
+        TouchActionChain(
+          start_x=200,
+          start_y=600,
+          moves=(TouchActionChain.MoveStep(duration_ms=120, x=200, y=320),),
+        ),
+      ),
+    )
+
+    with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+      wda.prepare_scheduled_gestures([gesture])
+      wda.start_scheduled_gestures()
+      status = wda.scheduled_gestures_status()
+
+    self.assertEqual(
+      status,
+      GestureScheduleStatus(
+        done=True,
+        gestures=(
+          DispatchedGestureStatus(
+            offset_ms=1500.0,
+            error="synth warning",
+          ),
+        ),
+      ),
+    )
+    expected_actions = [
+      {
+        "type": "pointerMove",
+        "duration": 0,
+        "x": 200,
+        "y": 600,
+        "origin": "viewport",
+      },
+      {"type": "pointerDown", "button": 0},
+      {
+        "type": "pointerMove",
+        "duration": 120,
+        "x": 200,
+        "y": 320,
+        "origin": "viewport",
+      },
+      {"type": "pointerUp", "button": 0},
+    ]
+    self.assertEqual(
+      recorded_requests,
+      [
+        (
+          "POST",
+          "/session/test-session-123/wda/gestures/prepare",
+          {
+            "gestures": [
+              {"offsetMs": 1500.0, "chains": [expected_actions]},
+            ]
+          },
+        ),
+        ("POST", "/session/test-session-123/wda/gestures/start", {}),
+        ("GET", "/session/test-session-123/wda/gestures/status", {}),
+      ],
+    )
+
+  def test_wda_scheduled_gestures_status_rejects_malformed_response(
+    self,
+  ) -> None:
+    wda = self._wda_with_session()
+    for bad_response in ({}, {"value": None}, {"value": {}}):
+      with self.subTest(response=bad_response):
+        with (
+          mock.patch.object(wda, "_request", return_value=bad_response),
+          self.assertRaisesRegex(WDAError, "Invalid gesture status"),
+        ):
+          wda.scheduled_gestures_status()
+
+  def test_wda_optional_endpoint_unknown_command_raises_unsupported(
+    self,
+  ) -> None:
+    wda = self._wda_with_session()
+    unknown_cmd = json.dumps(
+      {"value": {"error": "unknown command", "message": "Unhandled endpoint"}}
+    ).encode("utf-8")
+    unhandled_text = b"Unhandled endpoint: /wda/gestures/status"
+
+    for body in (unknown_cmd, unhandled_text):
+      with self.subTest(body=body):
+        with (
+          mock.patch.object(
+            urllib.request,
+            "urlopen",
+            autospec=True,
+            side_effect=self._http_error(body=body),
+          ),
+          self.assertRaisesRegex(WDAUnsupportedError, "HTTP 404"),
+        ):
+          wda.scheduled_gestures_status()
+
+  def test_wda_optional_endpoint_stale_session_raises_wda_error(self) -> None:
+    wda = self._wda_with_session()
+    stale_session = json.dumps(
+      {"value": {"error": "invalid session id", "message": "Session expired"}}
+    ).encode("utf-8")
+
+    with (
+      mock.patch.object(
+        urllib.request,
+        "urlopen",
+        autospec=True,
+        side_effect=self._http_error(body=stale_session),
+      ),
+      self.assertRaisesRegex(WDAError, "invalid session id") as ctx,
+    ):
+      wda.scheduled_gestures_status()
+
+    self.assertNotIsInstance(ctx.exception, WDAUnsupportedError)
+
+  def test_wda_required_endpoint_404_raises_wda_error(self) -> None:
+    wda = self._wda_with_session()
+    unknown_cmd = json.dumps(
+      {"value": {"error": "unknown command", "message": "Unhandled endpoint"}}
+    ).encode("utf-8")
+
+    with (
+      mock.patch.object(
+        urllib.request,
+        "urlopen",
+        autospec=True,
+        side_effect=self._http_error(body=unknown_cmd),
+      ),
+      self.assertRaisesRegex(WDAError, "HTTP 404") as ctx,
+    ):
+      wda.window_size()
+
+    self.assertNotIsInstance(ctx.exception, WDAUnsupportedError)
 
 
 if __name__ == "__main__":

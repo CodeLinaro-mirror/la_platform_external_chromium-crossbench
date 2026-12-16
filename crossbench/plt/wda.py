@@ -21,7 +21,10 @@ automation on iOS. To use WDA:
    on port 8100.
 """
 
+import argparse
 import atexit
+import contextlib
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -31,14 +34,26 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
-from typing import IO, TYPE_CHECKING, Final, Mapping, Sequence, cast
+from typing import (
+  IO,
+  TYPE_CHECKING,
+  ClassVar,
+  Final,
+  Mapping,
+  Self,
+  Sequence,
+  cast,
+)
 
 from crossbench.helper.wait import wait_with_backoff
+from crossbench.parse import DurationParser, NumberParser, ObjectParser
 from crossbench.plt.bin import Binaries
 from crossbench.plt.display_info import DisplayResolution
 from crossbench.plt.port_manager import PortForwardException
 
 if TYPE_CHECKING:
+  from collections.abc import Generator
+
   from crossbench import path as pth
   from crossbench.plt.ios import IOSPlatform
   from crossbench.types import JsonDict, JsonMapping
@@ -54,6 +69,171 @@ LEGACY_ELEMENT_KEY: Final = "ELEMENT"
 class WDAError(RuntimeError):
   """Exception raised for WebDriverAgent communication or setup errors."""
 
+  def __init__(
+    self,
+    message: str,
+    *,
+    status_code: int = 0,
+    response_body: str = "",
+  ) -> None:
+    super().__init__(message)
+    self.status_code: Final[int] = status_code
+    self.response_body: Final[str] = response_body
+
+
+class WDAUnsupportedError(WDAError):
+  """Raised when the connected WebDriverAgent lacks an optional endpoint."""
+
+
+@dataclasses.dataclass(frozen=True)
+class ViewportOffset:
+  """Top-left offset of the active WebView content area in screen points."""
+
+  x: int = 0
+  y: int = 0
+
+  def __post_init__(self) -> None:
+    NumberParser.positive_zero_int(self.x, "ViewportOffset.x")
+    NumberParser.positive_zero_int(self.y, "ViewportOffset.y")
+
+
+@dataclasses.dataclass(frozen=True)
+class TouchActionChain:
+  """Single-finger W3C touch pointer trajectory in device screen points."""
+
+  @dataclasses.dataclass(frozen=True)
+  class MoveStep:
+    """Relative duration in milliseconds to move to screen point (x, y)."""
+
+    duration_ms: int
+    x: int
+    y: int
+
+    def __post_init__(self) -> None:
+      NumberParser.positive_int(self.duration_ms, "MoveStep.duration_ms")
+      NumberParser.positive_zero_int(self.x, "MoveStep.x")
+      NumberParser.positive_zero_int(self.y, "MoveStep.y")
+
+  start_x: int
+  start_y: int
+  moves: tuple[MoveStep, ...]
+  initial_pause_ms: int = 0
+
+  def __post_init__(self) -> None:
+    NumberParser.positive_zero_int(self.start_x, "TouchActionChain.start_x")
+    NumberParser.positive_zero_int(self.start_y, "TouchActionChain.start_y")
+    NumberParser.positive_zero_int(
+      self.initial_pause_ms, "TouchActionChain.initial_pause_ms"
+    )
+    if not self.moves:
+      raise ValueError("TouchActionChain.moves must not be empty.")
+
+  @property
+  def active_duration(self) -> dt.timedelta:
+    return dt.timedelta(
+      milliseconds=sum(move.duration_ms for move in self.moves)
+    )
+
+  def to_w3c_actions(self) -> list[JsonDict]:
+    """Serialises this finger trajectory as W3C pointer actions."""
+    actions: list[JsonDict] = []
+    if self.initial_pause_ms > 0:
+      actions.append({"type": "pause", "duration": self.initial_pause_ms})
+    actions.extend(
+      (
+        {
+          "type": "pointerMove",
+          "duration": 0,
+          "x": self.start_x,
+          "y": self.start_y,
+          "origin": "viewport",
+        },
+        {"type": "pointerDown", "button": 0},
+      )
+    )
+    for move in self.moves:
+      actions.append(
+        {
+          "type": "pointerMove",
+          "duration": move.duration_ms,
+          "x": move.x,
+          "y": move.y,
+          "origin": "viewport",
+        }
+      )
+    actions.append({"type": "pointerUp", "button": 0})
+    return actions
+
+
+@dataclasses.dataclass(frozen=True)
+class ScheduledGesture:
+  """Pre-built XCTest touch event record scheduled on the device clock."""
+
+  MAX_FINGERS_PER_RECORD: ClassVar[int] = 2
+
+  start_delay: dt.timedelta
+  finger_chains: tuple[TouchActionChain, ...]
+
+  def __post_init__(self) -> None:
+    DurationParser.positive_or_zero_duration(
+      self.start_delay, "ScheduledGesture.start_delay"
+    )
+    if not (1 <= len(self.finger_chains) <= self.MAX_FINGERS_PER_RECORD):
+      raise ValueError(
+        f"Expected 1..{self.MAX_FINGERS_PER_RECORD} finger chains, "
+        f"got {len(self.finger_chains)}."
+      )
+
+  def to_json(self) -> JsonDict:
+    return {
+      "offsetMs": self.start_delay / dt.timedelta(milliseconds=1),
+      "chains": [chain.to_w3c_actions() for chain in self.finger_chains],
+    }
+
+
+@dataclasses.dataclass(frozen=True)
+class DispatchedGestureStatus:
+  """Per-record status reported by WebDriverAgent after playback."""
+
+  offset_ms: float = 0.0
+  error: str = ""
+
+  @classmethod
+  def parse_dict(cls, data: Mapping[str, object]) -> Self:
+    error = ""
+    if raw_error := data.get("error"):
+      error = ObjectParser.any_str(raw_error, "error")
+    return cls(
+      offset_ms=NumberParser.any_float(data.get("offsetMs", 0.0), "offsetMs"),
+      error=error,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class GestureScheduleStatus:
+  """Playback completion state and per-record status from WebDriverAgent."""
+
+  done: bool
+  gestures: tuple[DispatchedGestureStatus, ...] = ()
+
+  @classmethod
+  def parse_dict(cls, data: Mapping[str, object]) -> Self:
+    if "done" not in data:
+      raise ValueError("Missing required 'done' field in gesture status.")
+    raw_gestures_value = data.get("gestures")
+    if raw_gestures_value is None:
+      raw_gestures: Sequence[object] = ()
+    else:
+      raw_gestures = ObjectParser.sequence(raw_gestures_value, "gestures")
+    gestures = tuple(
+      DispatchedGestureStatus.parse_dict(ObjectParser.dict(entry, "gesture"))
+      for entry in raw_gestures
+    )
+    return cls(
+      done=ObjectParser.bool(data["done"], "done"),
+      gestures=gestures,
+    )
+
 
 class WDAClient:
   """Client for interacting with WebDriverAgent running on an iOS device."""
@@ -62,6 +242,20 @@ class WDAClient:
   STARTUP_TIMEOUT: Final[dt.timedelta] = dt.timedelta(seconds=90)
   REQUEST_TIMEOUT: Final[dt.timedelta] = dt.timedelta(seconds=30)
   SETTLE_MOVE_POINTS: Final[int] = 4
+  _DEFAULT_SNAPSHOT_SETTINGS: Final[Mapping[str, int]] = {
+    "snapshotMaxChildren": 1,
+    "snapshotMaxDepth": 1,
+  }
+  # _DEFAULT_SNAPSHOT_SETTINGS caps the XCTest accessibility tree at depth and
+  # child count 1 to minimize overhead during touch dispatch, which stops at
+  # XCUIElementTypeApplication before reaching XCUIElementTypeWebView.
+  # webview_offset() temporarily raises these limits to 500 children and depth
+  # 50 (matching WDA's default depth while keeping traversal bounded) during
+  # one-time setup, then restores _DEFAULT_SNAPSHOT_SETTINGS.
+  _WEBVIEW_QUERY_SETTINGS: Final[Mapping[str, int]] = {
+    "snapshotMaxChildren": 500,
+    "snapshotMaxDepth": 50,
+  }
 
   def __init__(
     self,
@@ -109,12 +303,14 @@ class WDAClient:
         return json.loads(body) if body else {}
     except urllib.error.HTTPError as e:
       body = e.read().decode("utf-8", errors="replace")
-      raise WDAError(f"{method} {url}: HTTP {e.code}: {body}") from e
+      raise WDAError(
+        f"{method} {url}: HTTP {e.code}: {body}",
+        status_code=e.code,
+        response_body=body,
+      ) from e
 
   def _session_get(
-    self,
-    endpoint: str,
-    timeout: dt.timedelta = REQUEST_TIMEOUT,
+    self, endpoint: str, timeout: dt.timedelta = REQUEST_TIMEOUT
   ) -> JsonDict:
     """GET an endpoint of the active session, starting one if needed."""
     session_id = self.ensure_session()
@@ -134,6 +330,36 @@ class WDAClient:
       "POST", f"/session/{session_id}/{endpoint}", data, timeout=timeout
     )
 
+  @staticmethod
+  def _is_unknown_command_404(error: WDAError) -> bool:
+    if error.status_code != 404:
+      return False
+    body = error.response_body.strip()
+    if not body:
+      return True
+    try:
+      parsed = json.loads(body)
+    except ValueError:
+      return "unhandled endpoint" in body.lower()
+    if isinstance(parsed, Mapping):
+      value = parsed.get("value")
+      if isinstance(value, Mapping) and "error" in value:
+        return value["error"] == "unknown command"
+    return "unhandled endpoint" in body.lower()
+
+  @contextlib.contextmanager
+  def _optional_endpoint(self) -> Generator[None]:
+    try:
+      yield
+    except WDAError as e:
+      if self._is_unknown_command_404(e):
+        raise WDAUnsupportedError(
+          str(e),
+          status_code=e.status_code,
+          response_body=e.response_body,
+        ) from e.__cause__
+      raise
+
   def is_connected(self) -> bool:
     """Check whether WebDriverAgent HTTP server is responsive and ready."""
     try:
@@ -141,7 +367,7 @@ class WDAClient:
       value = status.get("value", {})
       assert isinstance(value, Mapping), f"Invalid WDA status value: {value!r}"
       return bool(value.get("ready", False))
-    except (WDAError, urllib.error.URLError, TimeoutError, OSError):
+    except WDAError, urllib.error.URLError, TimeoutError, OSError:
       return False
 
   def start(self) -> None:
@@ -473,9 +699,8 @@ class WDAClient:
       self.set_settings(
         {
           "animationCoolOffTimeout": 0,
-          "snapshotMaxChildren": 1,
-          "snapshotMaxDepth": 1,
           "waitForIdleTimeout": 0,
+          **self._DEFAULT_SNAPSHOT_SETTINGS,
         }
       )
     except (WDAError, urllib.error.URLError, TimeoutError, OSError) as e:
@@ -503,9 +728,12 @@ class WDAClient:
         return str(elem_id)
     return None
 
-  def webview_offset(self) -> tuple[int, int] | None:
-    """Return the (x, y) screen offset in points of the active WebView."""
+  def webview_offset(self) -> ViewportOffset:
+    """Return the screen offset in points of the active WebView."""
+    settings_raised = False
     try:
+      self.set_settings(self._WEBVIEW_QUERY_SETTINGS)
+      settings_raised = True
       resp = self._session_post(
         "element",
         {
@@ -515,21 +743,25 @@ class WDAClient:
       )
       elem_id = self._extract_element_id(resp)
       if not elem_id:
-        return None
+        raise WDAError(
+          f"Could not find XCUIElementTypeWebView via WDA: {resp!r}"
+        )
       rect_resp = self._session_get(f"element/{elem_id}/rect")
       rect = rect_resp.get("value")
-      if isinstance(rect, dict) and "x" in rect and "y" in rect:
-        coords = cast(dict[str, float], rect)
-        return (int(coords["x"]), int(coords["y"]))
-    except (
-      WDAError,
-      urllib.error.URLError,
-      TimeoutError,
-      OSError,
-      ValueError,
-    ) as e:
-      logging.debug("Could not query WebView offset from WDA: %s", e)
-    return None
+      if not (isinstance(rect, dict) and "x" in rect and "y" in rect):
+        raise WDAError(f"Invalid WebView rect from WDA: {rect!r}")
+      try:
+        x = int(NumberParser.positive_zero_float(rect["x"], "x"))
+        y = int(NumberParser.positive_zero_float(rect["y"], "y"))
+        return ViewportOffset(x, y)
+      except (argparse.ArgumentTypeError, TypeError, ValueError) as e:
+        raise WDAError(f"Invalid WebView rect from WDA: {rect!r}") from e
+    finally:
+      if settings_raised:
+        try:
+          self.set_settings(self._DEFAULT_SNAPSHOT_SETTINGS)
+        except (WDAError, urllib.error.URLError, TimeoutError, OSError) as e:
+          logging.warning("Failed to restore WDA snapshot settings: %s", e)
 
   def find_element_text_with_prefix(self, prefix: str) -> str | None:
     """Returns the text after `prefix` of the first element carrying it.
@@ -742,6 +974,34 @@ class WDAClient:
     total_duration = len(swipes) * (duration + settle_duration + lift_duration)
     self.perform_pointer_chains(pointer_chains, total_duration)
 
+  def prepare_scheduled_gestures(
+    self,
+    gestures: Sequence[ScheduledGesture],
+  ) -> None:
+    """Pre-compiles gesture records on the device before playback starts."""
+    if not gestures:
+      raise ValueError("gestures must not be empty.")
+    payload: JsonDict = {
+      "gestures": [gesture.to_json() for gesture in gestures],
+    }
+    with self._optional_endpoint():
+      self._session_post("wda/gestures/prepare", payload)
+
+  def start_scheduled_gestures(self) -> None:
+    """Starts firing prepared gesture records on the device monotonic clock."""
+    with self._optional_endpoint():
+      self._session_post("wda/gestures/start", {})
+
+  def scheduled_gestures_status(self) -> GestureScheduleStatus:
+    """Polls whether scheduled playback has finished and checks for errors."""
+    with self._optional_endpoint():
+      response = self._session_get("wda/gestures/status")
+    try:
+      value = ObjectParser.dict(response.get("value"), "value")
+      return GestureScheduleStatus.parse_dict(value)
+    except (argparse.ArgumentTypeError, ValueError) as e:
+      raise WDAError(f"Invalid gesture status from WDA: {response!r}") from e
+
   def perform_pointer_chains(
     self,
     pointer_chains: Sequence[JsonMapping],
@@ -757,8 +1017,7 @@ class WDAClient:
         timeout=self.REQUEST_TIMEOUT + total_duration,
       )
     except BaseException:
-      self.stop()
-      self._abort_device_actions()
+      self.stop_device_runner()
       raise
 
   def _abort_device_actions(self) -> None:
