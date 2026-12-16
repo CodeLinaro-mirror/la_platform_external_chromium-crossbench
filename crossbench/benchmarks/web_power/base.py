@@ -268,13 +268,22 @@ class WebPowerStory(Story):
   def validate_ios_support(self) -> None:
     """Raises ValueError if this story configuration is unsupported on iOS."""
 
-  @override
-  def setup(self, run: Run) -> None:
+  def show_url(self, run: Run) -> None:
     with run.actions("Show URL", verbose=True) as actions:
       actions.show_url(self.url, target=self.WINDOW_TARGET)
+
+  def stabilize(self, run: Run) -> None:
     if self.stabilization_time.total_seconds() > 0:
       with run.actions("Stabilization", verbose=True) as actions:
         actions.wait(self.stabilization_time)
+
+  def validate_runner(self, runner: Runner) -> None:
+    del runner
+
+  @override
+  def setup(self, run: Run) -> None:
+    self.show_url(run)
+    self.stabilize(run)
 
   @override
   def run(self, run: Run) -> None:
@@ -482,6 +491,10 @@ class WebPowerBenchmarkBase(SubStoryBenchmark):
     raise NotImplementedError
 
   @classmethod
+  def validate_scenario_cli_args(cls, args: argparse.Namespace) -> None:
+    del args
+
+  @classmethod
   def fast_mode_default_overrides(cls) -> dict[str, object]:
     overrides = super().fast_mode_default_overrides()
     overrides["duration"] = dt.timedelta(seconds=3)
@@ -558,6 +571,9 @@ class WebPowerBenchmarkBase(SubStoryBenchmark):
     super().setup(runner)
     logging.info("Web Power version: %s", self._web_power_version.version_str)
     self._validate_build_types(runner)
+    for story in self.stories:
+      if isinstance(story, WebPowerStory):
+        story.validate_runner(runner)
     if any(b.platform.is_ios for b in runner.browsers):
       self._validate_ios_stories(
         [s for s in self.stories if isinstance(s, WebPowerStory)]
@@ -749,6 +765,7 @@ class WebPowerBenchmarkBase(SubStoryBenchmark):
   @classmethod
   @override
   def kwargs_from_cli(cls, args: argparse.Namespace) -> dict[str, object]:
+    cls.validate_scenario_cli_args(args)
     kwargs = super().kwargs_from_cli(args)
     stories = cast(Sequence[WebPowerStory], kwargs["stories"])
     cls._configure_ios_browsers(args, stories)

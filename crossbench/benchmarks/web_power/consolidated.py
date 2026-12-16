@@ -11,6 +11,8 @@ from crossbench.benchmarks.web_power.base import (
 )
 
 if TYPE_CHECKING:
+  import argparse
+
   from crossbench.cli.parser import CBArgumentParser
 
 
@@ -59,3 +61,9 @@ class WebPowerBenchmark(WebPowerBenchmarkBase):
     for benchmark_cls in WebPowerBenchmarkBase.scenario_benchmarks():
       benchmark_cls.add_scenario_cli_arguments(parser)
     return parser
+
+  @classmethod
+  @override
+  def validate_scenario_cli_args(cls, args: argparse.Namespace) -> None:
+    for benchmark_cls in WebPowerBenchmarkBase.scenario_benchmarks():
+      benchmark_cls.validate_scenario_cli_args(args)

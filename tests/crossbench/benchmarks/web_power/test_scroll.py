@@ -3,21 +3,38 @@
 # found in the LICENSE file.
 
 import argparse
+import contextlib
 import datetime as dt
 import unittest.mock as mock
-from typing import override
+from typing import Iterator, override
 
+from crossbench import path as pth
 from crossbench.benchmarks.web_power.base import WebPowerSiteConfig
+from crossbench.benchmarks.web_power.consolidated import WebPowerBenchmark
 from crossbench.benchmarks.web_power.scroll import (
+  ReplayTouchScrollMode,
   WebPowerScrollBenchmark,
   WebPowerScrollStory,
 )
 from crossbench.benchmarks.web_power.scroll_gen import GeneratorConfig
+from crossbench.benchmarks.web_power.touch_replay.recording import (
+  TouchGesture,
+  TouchPoint,
+  TouchRecording,
+  TouchViewport,
+)
 from crossbench.cli.config.browser import BrowserConfig
 from crossbench.cli.config.driver import DriverConfig
 from crossbench.cli.config.driver_type import BrowserDriverType
+from crossbench.cli.config.network import NetworkConfig
+from crossbench.cli.parser import CBArgumentParser
 from crossbench.plt.display_info import DisplayResolution
 from crossbench.plt.ios import IOSPlatform
+from crossbench.plt.wda import (
+  DispatchedGestureStatus,
+  GestureScheduleStatus,
+  ViewportOffset,
+)
 from tests import test_helper
 from tests.crossbench.base import BaseCrossbenchTestCase
 from tests.crossbench.benchmarks.web_power.test_base import (
@@ -374,6 +391,149 @@ class WebPowerScrollBenchmarkTestCase(BaseWebPowerBenchmarkTestCase):
     with self.assertRaisesRegex(
       ValueError, "--fling-count > 0 is not yet supported on iOS"
     ):
+      benchmark.setup(mock_runner)
+
+  def _write_recording_file(self) -> pth.LocalPath:
+    recording = TouchRecording(
+      duration=dt.timedelta(seconds=4),
+      viewport=TouchViewport(width=390, height=700),
+      gestures=(
+        TouchGesture(
+          start_offset=dt.timedelta(milliseconds=250),
+          end_offset=dt.timedelta(milliseconds=450),
+          points=(TouchPoint(0, 195, 550), TouchPoint(200, 195, 250)),
+        ),
+      ),
+    )
+    path = pth.LocalPath("/tmp/replay_scroll.json")
+    recording.save(path)
+    return path
+
+  def test_replay_scroll_setup_prepares_before_stabilization(self) -> None:
+    recording_path = self._write_recording_file()
+    recording = TouchRecording.parse(recording_path)
+    story = WebPowerScrollStory(
+      name_suffix="cnn",
+      site_config=WebPowerSiteConfig(url="https://www.cnn.com"),
+      stabilization_time=dt.timedelta(seconds=5),
+      replay_scroll=recording,
+    )
+    action_names: list[str] = []
+
+    @contextlib.contextmanager
+    def record_actions(
+      name: str, verbose: bool = False, performance_mark: str | None = None
+    ) -> Iterator[mock.MagicMock]:
+      del verbose, performance_mark
+      action_names.append(name)
+      yield mock.MagicMock()
+
+    mock_run = mock.MagicMock()
+    mock_run.actions.side_effect = record_actions
+    mock_ios = mock.MagicMock(spec=IOSPlatform)
+    mock_ios.display_resolution.return_value = DisplayResolution(390, 844)
+    mock_ios.wda.webview_offset.return_value = ViewportOffset(0, 94)
+    mock_ios.wda.scheduled_gestures_status.return_value = GestureScheduleStatus(
+      done=True,
+      gestures=(DispatchedGestureStatus(offset_ms=250.0),),
+    )
+    mock_run.browser_platform = mock_ios
+
+    story.setup(mock_run)
+    story.run(mock_run)
+
+    self.assertEqual(
+      action_names,
+      [
+        "Init_WDA",
+        "Show URL",
+        "Prepare_Scrolls",
+        "Stabilization",
+        "Run",
+        "Scroll",
+      ],
+    )
+    mock_ios.wda.prepare_scheduled_gestures.assert_called_once()
+    mock_ios.wda.start_scheduled_gestures.assert_called_once()
+
+  def test_story_rejects_replay_scroll_with_custom_scroll_mode(self) -> None:
+    recording = TouchRecording.parse(self._write_recording_file())
+    with self.assertRaisesRegex(ValueError, "non-default scroll_mode"):
+      WebPowerScrollStory(
+        name_suffix="cnn",
+        site_config=WebPowerSiteConfig(url="https://www.cnn.com"),
+        replay_scroll=recording,
+        scroll_mode=ReplayTouchScrollMode(recording),
+      )
+
+  def test_replay_scroll_cli_conflicts_and_fast_mode(self) -> None:
+    recording_path = self._write_recording_file()
+
+    # Fast mode sets scroll_count default without marking it explicit.
+    parser = self.create_parser()
+    parser.set_defaults(**WebPowerScrollBenchmark.fast_mode_default_overrides())
+    fast_args = parser.parse_args(
+      ["--site=cnn", f"--replay-scroll={recording_path}"]
+    )
+    fast_args.network_config = NetworkConfig.default()
+    fast_args.browser = []
+    kwargs = WebPowerScrollBenchmark.kwargs_from_cli(fast_args)
+    story = self.extract_single_story(kwargs, WebPowerScrollStory)
+    expected_duration = (
+      dt.timedelta(seconds=4)
+      + story.stabilization_time
+      + story.DEFAULT_GRACE_PERIOD
+    )
+    self.assertEqual(story.duration, expected_duration)
+
+    # Explicit --scroll-count=1 even with --fast overrides is rejected.
+    explicit_fast_args = parser.parse_args(
+      ["--site=cnn", f"--replay-scroll={recording_path}", "--scroll-count=1"]
+    )
+    with self.assertRaisesRegex(ValueError, "--replay-scroll cannot"):
+      WebPowerScrollBenchmark.kwargs_from_cli(explicit_fast_args)
+
+    rate_args = self.parse_args(
+      "--site=cnn", f"--replay-scroll={recording_path}", "--input-rate=120"
+    )
+    with self.assertRaisesRegex(ValueError, "--replay-scroll cannot"):
+      WebPowerScrollBenchmark.kwargs_from_cli(rate_args)
+
+    fling_args = self.parse_args(
+      "--site=cnn", f"--replay-scroll={recording_path}", "--fling-count=2"
+    )
+    with self.assertRaisesRegex(ValueError, "--replay-scroll cannot"):
+      WebPowerScrollBenchmark.kwargs_from_cli(fling_args)
+
+  def test_consolidated_web_power_validates_replay_scroll_and_ios(self) -> None:
+    recording_path = self._write_recording_file()
+    parser = CBArgumentParser()
+    WebPowerBenchmark.add_cli_arguments(parser)
+
+    conflict_args = parser.parse_args(
+      [
+        "--stories=scroll-cnn",
+        f"--replay-scroll={recording_path}",
+        "--scroll-count=2",
+      ]
+    )
+    with self.assertRaisesRegex(ValueError, "--replay-scroll cannot"):
+      WebPowerBenchmark.kwargs_from_cli(conflict_args)
+
+    valid_args = parser.parse_args(
+      ["--stories=idle-cnn,scroll-cnn", f"--replay-scroll={recording_path}"]
+    )
+    valid_args.network_config = NetworkConfig.default()
+    valid_args.browser = []
+    valid_args.action_runner_config = None
+    benchmark = WebPowerBenchmark.from_cli_args(valid_args)
+    mock_runner = mock.MagicMock()
+    mock_browser = mock.MagicMock()
+    mock_browser.platform.is_ios = False
+    mock_runner.browsers = [mock_browser]
+    mock_runner.platforms = [mock_browser.platform]
+
+    with self.assertRaisesRegex(RuntimeError, "only supported on iOS"):
       benchmark.setup(mock_runner)
 
 

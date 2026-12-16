@@ -179,6 +179,38 @@ Or target a specific device using its UDID:
 ./cb.py web-power-idle --browser=<UDID>:safari --url=https://www.cnn.com
 ```
 
+#### Recording and Replaying Human Touch Scrolls on iOS
+
+Instead of uniform synthetic swipes, you can record a person's touch-scrolling
+session once and replay the recorded strokes on a repeatable device-clock
+schedule across benchmark runs. Closely spaced strokes may be packed into
+2-finger XCTest records or shifted by the inter-record gap (default 100 ms) to
+respect XCTest's single-active-gesture limit.
+
+1. Apply the scheduled-gesture extension patch to your `WebDriverAgent` checkout
+   before building `WebDriverAgentRunner` (upstream `appium/WebDriverAgent`
+   development has moved to `appium/appium-ios`, though the patch is currently
+   verified against `appium/WebDriverAgent`):
+
+   ```bash
+   git -C /path/to/WebDriverAgent apply \
+     /path/to/crossbench/crossbench/benchmarks/web_power/touch_replay/wda_scheduled_gestures.patch
+   ```
+
+2. Record a touch session on the device (the iPhone must be able to reach the
+   macOS host over Wi-Fi or LAN; pass `--host=<LAN_IP>` if the host has
+   multiple network interfaces):
+
+   ```bash
+   ./cb.py record-scroll --output=scroll.json
+   ```
+
+3. Replay the recorded touch gestures on Web Power stories:
+
+   ```bash
+   ./cb.py web-power-scroll --replay-scroll=scroll.json --browser=ios:safari
+   ```
+
 ### Results
 
 Like any Crossbench benchmark, a results directory is produced at the end of
