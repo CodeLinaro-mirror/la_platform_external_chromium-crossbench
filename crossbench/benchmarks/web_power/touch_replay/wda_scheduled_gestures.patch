@@ -1,0 +1,313 @@
+Apply in an appium/WebDriverAgent checkout before building WebDriverAgentRunner
+using `git apply` (or `patch -p1`):
+  git apply <path>/crossbench/benchmarks/web_power/touch_replay/wda_scheduled_gestures.patch
+--- a/WebDriverAgentLib/Commands/FBTouchActionCommands.m
++++ b/WebDriverAgentLib/Commands/FBTouchActionCommands.m
+@@ -8,10 +8,76 @@
+ 
+ #import "FBTouchActionCommands.h"
+ 
++#include <time.h>
++
++#import "FBLogger.h"
+ #import "FBRoute.h"
+ #import "FBRouteRequest.h"
+ #import "FBSession.h"
++#import "FBW3CActionsSynthesizer.h"
++#import "XCSynthesizedEventRecord.h"
+ #import "XCUIApplication+FBTouchAction.h"
++#import "XCUIDevice.h"
++
++/**
++ Device-clock scheduled gestures (crossbench extension).
++
++ A sequence of W3C pointer action chains is pre-built into event records by
++ `/wda/gestures/prepare`, and `/wda/gestures/start` then dispatches each
++ record at its requested offset using a monotonic device clock. All schedule
++ and per-gesture state is guarded by a serial dispatch queue, each prepared
++ schedule owns an isolated cancellation state, and `synthesizeEvent:` calls
++ are serialized across runs via a shared semaphore so consecutive or
++ cancelled runs cannot overlap in testmanagerd.
++ */
++@interface FBScheduledGesture : NSObject
++@property (nonatomic) double offsetMs;
++@property (nonatomic, strong) XCSynthesizedEventRecord *record;
++@property (nonatomic) double dispatchedAtMs;
++@property (nonatomic) double completedAtMs;
++@property (nonatomic, copy) NSString *error;
++@end
++
++@implementation FBScheduledGesture
++@end
++
++@interface FBGestureSchedule : NSObject
++@property (nonatomic, copy) NSArray<FBScheduledGesture *> *gestures;
++@property (nonatomic) BOOL cancelled;
++@property (nonatomic) BOOL started;
++@property (nonatomic) BOOL finished;
++@property (nonatomic) double startMonotonicMs;
++@end
++
++@implementation FBGestureSchedule
++@end
++
++static FBGestureSchedule *currentSchedule = nil;
++
++static dispatch_queue_t FBScheduleQueue(void)
++{
++  static dispatch_queue_t queue;
++  static dispatch_once_t onceToken;
++  dispatch_once(&onceToken, ^{
++    queue = dispatch_queue_create("org.chromium.crossbench.wda.schedule", DISPATCH_QUEUE_SERIAL);
++  });
++  return queue;
++}
++
++static dispatch_semaphore_t FBSynthesizerSemaphore(void)
++{
++  static dispatch_semaphore_t sem;
++  static dispatch_once_t onceToken;
++  dispatch_once(&onceToken, ^{
++    sem = dispatch_semaphore_create(1);
++  });
++  return sem;
++}
++
++static double FBMonotonicNowMs(void)
++{
++  return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000.0;
++}
+ 
+ @implementation FBTouchActionCommands
+ 
+@@ -22,6 +88,9 @@
+   return
+   @[
+     [[FBRoute POST:@"/actions"] respondWithTarget:self action:@selector(handlePerformW3CTouchActions:)],
++    [[FBRoute POST:@"/wda/gestures/prepare"] respondWithTarget:self action:@selector(handlePrepareScheduledGestures:)],
++    [[FBRoute POST:@"/wda/gestures/start"] respondWithTarget:self action:@selector(handleStartScheduledGestures:)],
++    [[FBRoute GET:@"/wda/gestures/status"] respondWithTarget:self action:@selector(handleScheduledGesturesStatus:)],
+   ];
+ }
+ 
+@@ -38,4 +107,219 @@
+   return FBResponseWithOK();
+ }
+ 
+-@end
++/**
++ Body: {"gestures": [{"offsetMs": <double>, "chains": [[<W3C pointer actions>], ...]}, ...]}
++ */
+++ (id<FBResponsePayload>)handlePrepareScheduledGestures:(FBRouteRequest *)request
++{
++  dispatch_sync(FBScheduleQueue(), ^{
++    if (nil != currentSchedule) {
++      currentSchedule.cancelled = YES;
++    }
++  });
++  XCUIApplication *application = request.session.activeApplication;
++  NSArray *gestures = (NSArray *)request.arguments[@"gestures"];
++  if (![gestures isKindOfClass:NSArray.class] || 0 == gestures.count) {
++    return FBResponseWithStatus([FBCommandStatus invalidArgumentErrorWithMessage:@"'gestures' must be a non-empty array" traceback:nil]);
++  }
++  double prepareStart = FBMonotonicNowMs();
++  NSMutableArray<FBScheduledGesture *> *prepared = [NSMutableArray arrayWithCapacity:gestures.count];
++  NSUInteger index = 0;
++  for (id gestureObj in gestures) {
++    if (![gestureObj isKindOfClass:NSDictionary.class]) {
++      NSString *message = [NSString stringWithFormat:@"Gesture %@ must be an object", @(index)];
++      return FBResponseWithStatus([FBCommandStatus invalidArgumentErrorWithMessage:message traceback:nil]);
++    }
++    NSDictionary *gesture = (NSDictionary *)gestureObj;
++    NSNumber *offset = gesture[@"offsetMs"];
++    NSArray *chainActions = gesture[@"chains"];
++    if (![chainActions isKindOfClass:NSArray.class]) {
++      NSArray *actions = gesture[@"actions"];
++      chainActions = [actions isKindOfClass:NSArray.class] ? @[actions] : nil;
++    }
++    if (![offset isKindOfClass:NSNumber.class] || nil == chainActions || 0 == chainActions.count) {
++      NSString *message = [NSString stringWithFormat:@"Gesture %@ must have 'offsetMs' and 'actions' or 'chains'", @(index)];
++      return FBResponseWithStatus([FBCommandStatus invalidArgumentErrorWithMessage:message traceback:nil]);
++    }
++    NSMutableArray *chains = [NSMutableArray arrayWithCapacity:chainActions.count];
++    NSUInteger finger = 0;
++    for (id actionsObj in chainActions) {
++      if (![actionsObj isKindOfClass:NSArray.class]) {
++        NSString *message = [NSString stringWithFormat:@"Gesture %@ chain %@ must be an array of actions", @(index), @(finger)];
++        return FBResponseWithStatus([FBCommandStatus invalidArgumentErrorWithMessage:message traceback:nil]);
++      }
++      NSArray *actions = (NSArray *)actionsObj;
++      [chains addObject:@{
++        @"type": @"pointer",
++        @"id": [NSString stringWithFormat:@"finger%@_%@", @(index + 1), @(++finger)],
++        @"parameters": @{@"pointerType": @"touch"},
++        @"actions": actions,
++      }];
++    }
++    NSError *error;
++    FBW3CActionsSynthesizer *synthesizer = [[FBW3CActionsSynthesizer alloc] initWithActions:chains
++                                                                             forApplication:application
++                                                                               elementCache:request.session.elementCache
++                                                                                      error:&error];
++    XCSynthesizedEventRecord *record = nil == synthesizer ? nil : [synthesizer synthesizeWithError:&error];
++    if (nil == record) {
++      return FBResponseWithUnknownError(error);
++    }
++    FBScheduledGesture *scheduled = [FBScheduledGesture new];
++    scheduled.offsetMs = offset.doubleValue;
++    scheduled.record = record;
++    [prepared addObject:scheduled];
++    index++;
++  }
++  dispatch_sync(FBScheduleQueue(), ^{
++    if (nil != currentSchedule) {
++      currentSchedule.cancelled = YES;
++    }
++    FBGestureSchedule *schedule = [FBGestureSchedule new];
++    schedule.gestures = prepared;
++    currentSchedule = schedule;
++  });
++  return FBResponseWithObject(@{
++    @"prepared": @(prepared.count),
++    @"prepareMs": @(FBMonotonicNowMs() - prepareStart),
++  });
++}
++
+++ (id<FBResponsePayload>)handleStartScheduledGestures:(FBRouteRequest *)request
++{
++  __block FBGestureSchedule *run = nil;
++  dispatch_sync(FBScheduleQueue(), ^{
++    if (nil == currentSchedule || 0 == currentSchedule.gestures.count) {
++      return;
++    }
++    if (currentSchedule.started) {
++      currentSchedule.cancelled = YES;
++      NSMutableArray<FBScheduledGesture *> *cloned = [NSMutableArray arrayWithCapacity:currentSchedule.gestures.count];
++      for (FBScheduledGesture *item in currentSchedule.gestures) {
++        FBScheduledGesture *copy = [FBScheduledGesture new];
++        copy.offsetMs = item.offsetMs;
++        copy.record = item.record;
++        [cloned addObject:copy];
++      }
++      FBGestureSchedule *replacement = [FBGestureSchedule new];
++      replacement.gestures = cloned;
++      currentSchedule = replacement;
++    }
++    currentSchedule.startMonotonicMs = FBMonotonicNowMs();
++    currentSchedule.started = YES;
++    run = currentSchedule;
++  });
++  if (nil == run) {
++    return FBResponseWithStatus([FBCommandStatus invalidArgumentErrorWithMessage:@"No gestures prepared" traceback:nil]);
++  }
++  NSThread *worker = [[NSThread alloc] initWithBlock:^{
++    dispatch_semaphore_t synthSem = FBSynthesizerSemaphore();
++    for (FBScheduledGesture *gesture in run.gestures) {
++      while (YES) {
++        __block BOOL cancelled = NO;
++        dispatch_sync(FBScheduleQueue(), ^{
++          cancelled = run.cancelled;
++        });
++        if (cancelled) {
++          dispatch_sync(FBScheduleQueue(), ^{
++            run.finished = YES;
++          });
++          return;
++        }
++        double targetMs = run.startMonotonicMs + gesture.offsetMs;
++        double waitMs = targetMs - FBMonotonicNowMs();
++        if (waitMs <= 0.0) {
++          break;
++        }
++        double chunkMs = waitMs > 25.0 ? 20.0 : waitMs;
++        [NSThread sleepForTimeInterval:chunkMs / 1000.0];
++      }
++      while (dispatch_semaphore_wait(synthSem, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC)) != 0) {
++        __block BOOL cancelledWhileWaiting = NO;
++        dispatch_sync(FBScheduleQueue(), ^{
++          cancelledWhileWaiting = run.cancelled;
++        });
++        if (cancelledWhileWaiting) {
++          dispatch_sync(FBScheduleQueue(), ^{
++            run.finished = YES;
++          });
++          return;
++        }
++      }
++      __block BOOL cancelledBeforeDispatch = NO;
++      dispatch_sync(FBScheduleQueue(), ^{
++        cancelledBeforeDispatch = run.cancelled;
++        if (!cancelledBeforeDispatch) {
++          gesture.dispatchedAtMs = FBMonotonicNowMs() - run.startMonotonicMs;
++        }
++      });
++      if (cancelledBeforeDispatch) {
++        dispatch_semaphore_signal(synthSem);
++        dispatch_sync(FBScheduleQueue(), ^{
++          run.finished = YES;
++        });
++        return;
++      }
++      [[XCUIDevice.sharedDevice eventSynthesizer] synthesizeEvent:gesture.record
++                                                        completion:^(BOOL success, NSError *error) {
++        double completedMs = FBMonotonicNowMs() - run.startMonotonicMs;
++        NSString *errDesc = (!success || nil != error) ? (error.description ?: @"unknown error") : nil;
++        dispatch_sync(FBScheduleQueue(), ^{
++          gesture.completedAtMs = completedMs;
++          if (nil != errDesc) {
++            gesture.error = errDesc;
++          }
++        });
++        if (nil != errDesc) {
++          [FBLogger logFmt:@"Scheduled gesture at %.0fms failed: %@", gesture.offsetMs, errDesc];
++        }
++        dispatch_semaphore_signal(synthSem);
++      }];
++    }
++    while (dispatch_semaphore_wait(synthSem, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_MSEC)) != 0) {
++      __block BOOL cancelledAtEnd = NO;
++      dispatch_sync(FBScheduleQueue(), ^{
++        cancelledAtEnd = run.cancelled;
++      });
++      if (cancelledAtEnd) {
++        dispatch_sync(FBScheduleQueue(), ^{
++          run.finished = YES;
++        });
++        return;
++      }
++    }
++    dispatch_semaphore_signal(synthSem);
++    dispatch_sync(FBScheduleQueue(), ^{
++      run.finished = YES;
++    });
++  }];
++  worker.name = @"wda-scheduled-gestures";
++  worker.qualityOfService = NSQualityOfServiceUserInteractive;
++  [worker start];
++  return FBResponseWithObject(@{@"started": @YES, @"gestures": @(run.gestures.count)});
++}
++
+++ (id<FBResponsePayload>)handleScheduledGesturesStatus:(FBRouteRequest *)request
++{
++  __block NSDictionary *payload = nil;
++  dispatch_sync(FBScheduleQueue(), ^{
++    NSArray<FBScheduledGesture *> *gestures = nil != currentSchedule ? currentSchedule.gestures : @[];
++    NSMutableArray *items = [NSMutableArray arrayWithCapacity:gestures.count];
++    for (FBScheduledGesture *gesture in gestures) {
++      [items addObject:@{
++        @"offsetMs": @(gesture.offsetMs),
++        @"dispatchedAtMs": @(gesture.dispatchedAtMs),
++        @"completedAtMs": @(gesture.completedAtMs),
++        @"error": gesture.error ?: NSNull.null,
++      }];
++    }
++    BOOL done = nil == currentSchedule || !currentSchedule.started || currentSchedule.finished;
++    payload = @{
++      @"done": @(done),
++      @"gestures": items,
++    };
++  });
++  return FBResponseWithObject(payload);
++}
++
++@end
