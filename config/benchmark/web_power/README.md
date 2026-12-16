@@ -208,7 +208,9 @@ respect XCTest's single-active-gesture limit.
 3. Replay the recorded touch gestures on Web Power stories:
 
    ```bash
-   ./cb.py web-power-scroll --replay-scroll=scroll.json --browser=ios:safari
+   ./cb.py web-power-scroll \
+     --replay-scroll=config/benchmark/web_power/scroll.json \
+     --browser=ios:safari
    ```
 
 ### Results

@@ -501,6 +501,18 @@ class WdaReplayCompilerTestCase(unittest.TestCase):
     self.assertEqual([m.y for m in chain.moves[-2:]], [708, 720])
     self.assertEqual(chain.moves[-1].duration_ms, 16)
 
+  def test_checked_in_scroll_recording_parses_and_compiles(self) -> None:
+    recording_path = (
+      test_helper.config_dir() / "benchmark/web_power/scroll.json"
+    )
+    recording = TouchRecording.parse(recording_path)
+
+    compiled = WdaTouchCompiler().compile(
+      recording, DisplayResolution(440, 956), ViewportOffset(0, 94)
+    )
+
+    self.assertTrue(compiled)
+
 
 class WdaTouchReplayerTestCase(unittest.TestCase):
   def _sample_recording(self) -> TouchRecording:
