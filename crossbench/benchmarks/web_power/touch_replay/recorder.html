@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<!--
+  Copyright 2026 The Chromium Authors
+  Use of this source code is governed by a BSD-style license that can be
+  found in the LICENSE file.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Touch Scroll Recorder</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    touch-action: none;
+    overscroll-behavior: none;
+    user-select: none;
+    -webkit-user-select: none;
+    background: #0b2545;
+    color: #fff;
+    font-family: monospace;
+  }
+  #hud {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    z-index: 20;
+    background: rgba(0, 0, 0, 0.86);
+    border: 1px solid #666;
+    border-radius: 8px;
+    padding: 10px;
+    font-size: 14px;
+    pointer-events: none;
+  }
+  #banner {
+    font-size: 16px;
+    font-weight: bold;
+    padding: 6px;
+    margin-bottom: 6px;
+    border-radius: 4px;
+    text-align: center;
+  }
+  .wait { background: #e65100; color: #fff; }
+  .rec { background: #00c853; color: #000; }
+  .warn { background: #d50000; color: #fff; }
+  .done { background: #37474f; color: #fff; }
+  .err { background: #b71c1c; color: #fff; }
+  #overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    background: rgba(230, 81, 0, 0.88);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-size: 20px;
+    font-weight: bold;
+    padding: 24px;
+  }
+  #ruler {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    will-change: transform;
+  }
+  .tick {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-top: 1px dashed rgba(255, 255, 255, 0.35);
+    padding: 4px 12px;
+    font-size: 13px;
+  }
+  .tick.origin {
+    border-top: 3px solid #ffcc00;
+    color: #ffcc00;
+    font-weight: bold;
+  }
+</style>
+</head>
+<body>
+<div id="hud">
+  <div id="banner" class="wait">WAITING FOR START</div>
+  <div>Offset: <span id="offset">0</span> px | Gestures: <span id="count">0</span></div>
+</div>
+<div id="overlay">Preparing session... Do not touch the screen yet.</div>
+<div id="ruler"></div>
+<script>
+(() => {
+  const TOP_INSET = 96;
+  const params = new URLSearchParams(window.location.search);
+  const durationMs = Math.max(100, parseInt(params.get('duration_ms') || '20000', 10));
+
+  const ruler = document.getElementById('ruler');
+  for (let y = 0; y <= 20000; y += 100) {
+    const row = document.createElement('div');
+    row.className = y === 0 ? 'tick origin' : 'tick';
+    row.style.top = (TOP_INSET + y) + 'px';
+    row.textContent = y === 0 ? '0 px (TOP — DO NOT PULL PAST TOP)' : '+' + y + ' px';
+    ruler.appendChild(row);
+  }
+
+  let offsetY = 0;
+  let pulledPastTop = false;
+  let recording = false;
+  let startTimeMs = 0;
+  let activeStroke = null;
+  let lastTouchY = 0;
+  const gestures = [];
+
+  const bannerEl = document.getElementById('banner');
+  const overlayEl = document.getElementById('overlay');
+  const offsetEl = document.getElementById('offset');
+  const countEl = document.getElementById('count');
+
+  function renderRuler() {
+    ruler.style.transform = `translateY(${-offsetY}px)`;
+    offsetEl.textContent = String(Math.round(offsetY));
+  }
+  renderRuler();
+
+  function clampViewportPoint(touch) {
+    const vpW = Math.max(1, Math.round(window.visualViewport ? window.visualViewport.width : window.innerWidth));
+    const vpH = Math.max(1, Math.round(window.visualViewport ? window.visualViewport.height : window.innerHeight));
+    return {
+      x: Math.min(vpW, Math.max(0, Math.round(touch.clientX))),
+      y: Math.min(vpH, Math.max(0, Math.round(touch.clientY))),
+    };
+  }
+
+  window.addEventListener('touchstart', (ev) => {
+    if (!recording || activeStroke || ev.changedTouches.length === 0) return;
+    ev.preventDefault();
+    const touch = ev.changedTouches[0];
+    const nowOffset = Math.max(0, Math.round(performance.now() - startTimeMs));
+    const pt = clampViewportPoint(touch);
+    lastTouchY = touch.clientY;
+    activeStroke = {
+      id: touch.identifier,
+      start_time_ms: nowOffset,
+      end_time_ms: nowOffset,
+      strokeStartPerf: performance.now(),
+      points: [{ t_ms: 0, x: pt.x, y: pt.y }],
+    };
+  }, { passive: false });
+
+  window.addEventListener('touchmove', (ev) => {
+    if (!recording || !activeStroke) return;
+    ev.preventDefault();
+    for (const touch of ev.changedTouches) {
+      if (touch.identifier !== activeStroke.id) continue;
+      const deltaY = lastTouchY - touch.clientY;
+      if (offsetY === 0 && deltaY < 0) {
+        pulledPastTop = true;
+      } else if (offsetY + deltaY > 0) {
+        pulledPastTop = false;
+      }
+      offsetY = Math.max(0, offsetY + deltaY);
+      lastTouchY = touch.clientY;
+      renderRuler();
+      const tMs = Math.max(
+        activeStroke.points[activeStroke.points.length - 1].t_ms,
+        Math.round(performance.now() - activeStroke.strokeStartPerf),
+      );
+      const pt = clampViewportPoint(touch);
+      activeStroke.points.push({ t_ms: tMs, x: pt.x, y: pt.y });
+      activeStroke.end_time_ms = activeStroke.start_time_ms + tMs;
+    }
+  }, { passive: false });
+
+  function finishStroke(ev) {
+    if (!activeStroke) return;
+    for (const touch of ev.changedTouches) {
+      if (touch.identifier !== activeStroke.id) continue;
+      const tMs = Math.max(
+        activeStroke.points[activeStroke.points.length - 1].t_ms,
+        Math.round(performance.now() - activeStroke.strokeStartPerf),
+      );
+      const pt = clampViewportPoint(touch);
+      if (activeStroke.points.length === 1 || tMs > activeStroke.points[activeStroke.points.length - 1].t_ms) {
+        activeStroke.points.push({ t_ms: tMs, x: pt.x, y: pt.y });
+      }
+      activeStroke.end_time_ms = activeStroke.start_time_ms + tMs;
+      gestures.push({
+        start_time_ms: activeStroke.start_time_ms,
+        end_time_ms: activeStroke.end_time_ms,
+        points: activeStroke.points,
+      });
+      countEl.textContent = String(gestures.length);
+      activeStroke = null;
+      break;
+    }
+  }
+
+  window.addEventListener('touchend', finishStroke, { passive: false });
+  window.addEventListener('touchcancel', finishStroke, { passive: false });
+
+  function showError(detail) {
+    overlayEl.style.display = 'none';
+    bannerEl.className = 'err';
+    bannerEl.textContent = `FAILED — ${detail}`;
+  }
+
+  async function readErrorDetail(resp) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const body = await resp.json();
+      if (body && body.error) detail = String(body.error);
+    } catch (_) {}
+    return detail;
+  }
+
+  async function finishRecording() {
+    recording = false;
+    if (activeStroke) {
+      const last = activeStroke.points[activeStroke.points.length - 1];
+      if (activeStroke.points.length === 1) {
+        activeStroke.points.push({ t_ms: last.t_ms + 1, x: last.x, y: last.y });
+      }
+      gestures.push({
+        start_time_ms: activeStroke.start_time_ms,
+        end_time_ms: Math.max(activeStroke.start_time_ms, activeStroke.end_time_ms),
+        points: activeStroke.points,
+      });
+      activeStroke = null;
+    }
+    bannerEl.className = 'done';
+    bannerEl.textContent = 'DONE — SAVING RECORDING';
+    const payload = {
+      duration_ms: durationMs,
+      viewport: {
+        width: Math.max(1, Math.round(window.visualViewport ? window.visualViewport.width : window.innerWidth)),
+        height: Math.max(1, Math.round(window.visualViewport ? window.visualViewport.height : window.innerHeight)),
+      },
+      gestures,
+    };
+    let resp;
+    try {
+      resp = await fetch('/recording', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch (err) {
+      showError(err && err.message ? err.message : String(err));
+      return;
+    }
+    if (!resp.ok) {
+      showError(await readErrorDetail(resp));
+      return;
+    }
+    bannerEl.textContent = `SAVED (${gestures.length} gestures)`;
+  }
+
+  async function run() {
+    try {
+      const readyResp = await fetch('/ready', { method: 'POST' });
+      if (!readyResp.ok) {
+        showError(await readErrorDetail(readyResp));
+        return;
+      }
+      const startResp = await fetch('/wait-start');
+      if (!startResp.ok) {
+        showError(await readErrorDetail(startResp));
+        return;
+      }
+    } catch (err) {
+      showError(err && err.message ? err.message : String(err));
+      return;
+    }
+    overlayEl.style.display = 'none';
+    recording = true;
+    startTimeMs = performance.now();
+    const timer = setInterval(() => {
+      const leftSec = Math.max(0, (durationMs - (performance.now() - startTimeMs)) / 1000);
+      if (pulledPastTop) {
+        bannerEl.className = 'warn';
+        bannerEl.textContent = `AT TOP — DO NOT PULL DOWN (${leftSec.toFixed(1)}s)`;
+      } else {
+        bannerEl.className = 'rec';
+        bannerEl.textContent = `SCROLL NOW (${leftSec.toFixed(1)}s)`;
+      }
+    }, 100);
+    setTimeout(() => {
+      clearInterval(timer);
+      finishRecording();
+    }, durationMs);
+  }
+
+  window.addEventListener('load', () => { run(); });
+})();
+</script>
+</body>
+</html>
