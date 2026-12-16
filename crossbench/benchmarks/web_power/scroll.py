@@ -16,7 +16,7 @@ from crossbench.benchmarks.web_power.base import (
   _value_or,
 )
 from crossbench.benchmarks.web_power.scroll_gen import ScrollSequence
-from crossbench.parse import NumberParser, ObjectParser
+from crossbench.parse import NumberParser
 from crossbench.plt.ios import IOSPlatform
 
 if TYPE_CHECKING:
@@ -30,6 +30,7 @@ class WebPowerScrollStory(WebPowerStory):
   IS_SCENARIO_CLASS = True
   REQUIRES_IOS_WDA = True
   DEFAULT_SCROLL_COUNT: ClassVar[int] = 5
+  DEFAULT_FLING_COUNT: ClassVar[int] = 0
   DEFAULT_INPUT_RATE: ClassVar[int] = 240
 
   @classmethod
@@ -42,26 +43,26 @@ class WebPowerScrollStory(WebPowerStory):
     return self.sequence.scroll_count
 
   @property
-  def input_rate(self) -> int:
-    return self.sequence.input_rate
+  def fling_count(self) -> int:
+    return self.sequence.fling_count
 
   @property
-  def fling(self) -> bool:
-    return self.sequence.fling
+  def input_rate(self) -> int:
+    return self.sequence.input_rate
 
   def __init__(
     self,
     name_suffix: str,
     site_config: WebPowerSiteConfig,
-    fling: bool,
     scroll_count: int | None = None,
+    fling_count: int | None = None,
     input_rate: int | None = None,
     stabilization_time: dt.timedelta | None = None,
   ) -> None:
     self.sequence: Final[ScrollSequence] = ScrollSequence(
       input_rate=_value_or(input_rate, self.DEFAULT_INPUT_RATE),
       scroll_count=_value_or(scroll_count, self.DEFAULT_SCROLL_COUNT),
-      fling=fling,
+      fling_count=_value_or(fling_count, self.DEFAULT_FLING_COUNT),
     )
     stabilization_time = _value_or(
       stabilization_time, site_config.default_stabilization_time
@@ -81,10 +82,10 @@ class WebPowerScrollStory(WebPowerStory):
 
   @override
   def validate_ios_support(self) -> None:
-    if self.fling:
+    if self.sequence.has_flings:
       raise ValueError(
-        "--fling is not yet supported on iOS; WebDriverAgent does not "
-        "currently apply easing curves to synthetic swipes."
+        "--fling-count > 0 is not yet supported on iOS; WebDriverAgent does "
+        "not currently apply easing curves to synthetic swipes."
       )
 
   @override
@@ -210,10 +211,19 @@ class WebPowerScrollBenchmark(WebPowerBenchmarkBase):
       "--scrolls",
       "--scroll-count",
       dest="scroll_count",
-      type=NumberParser.positive_int,
+      type=NumberParser.positive_zero_int,
       default=None,
-      help="Number of times to repeat the up/down scroll sequence "
+      help="Number of scroll passes (5 swipes down and 5 up) per run "
       f"(Default: {story_cls.DEFAULT_SCROLL_COUNT})",
+    )
+    parser.add_argument(
+      "--flings",
+      "--fling-count",
+      dest="fling_count",
+      type=NumberParser.positive_zero_int,
+      default=None,
+      help="Number of fling passes (5 swipes down and 5 up) per run "
+      f"(Default: {story_cls.DEFAULT_FLING_COUNT})",
     )
     parser.add_argument(
       "--input-rate",
@@ -223,15 +233,6 @@ class WebPowerScrollBenchmark(WebPowerBenchmarkBase):
       default=None,
       help="Frequency of synthetic scroll touch events in Hz. "
       f"(Default: {story_cls.DEFAULT_INPUT_RATE}Hz)",
-    )
-    parser.add_argument(
-      "--fling",
-      nargs="?",
-      const=True,
-      default=False,
-      type=ObjectParser.bool,
-      help="Follow settled scroll passes with inertial touch fling passes. "
-      "(Default: false)",
     )
     return parser
 

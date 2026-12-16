@@ -75,37 +75,35 @@ class ScrollSequenceTestCase(BaseCrossbenchTestCase):
         current = []
     return swipes
 
-  def test_generate_commands_fling_two_passes(self) -> None:
-    seq = ScrollSequence(input_rate=60, scroll_count=1, fling=True)
+  def test_generate_commands_scroll_and_fling_passes(self) -> None:
+    seq = ScrollSequence(input_rate=60, scroll_count=1, fling_count=4)
     frames = self._parse_evemu_frames(
       seq.generate_commands(DisplayResolution(1000, 1000))
     )
     swipes = self._group_swipes(frames)
-    # 2 settled down + 2 settled up + 4 fling down + 4 fling up = 12 swipes.
-    self.assertEqual(len(swipes), 12)
+    scroll_pass_endpoints = [(800, 200)] * 5 + [(200, 800)] * 5
+    fling_pass_endpoints = [(660, 340)] * 5 + [(340, 660)] * 5
+    self.assertEqual(
+      [(swipe[0].y, swipe[-1].y) for swipe in swipes],
+      scroll_pass_endpoints + fling_pass_endpoints * 4,
+    )
 
-    settled_down = swipes[0]
-    self.assertEqual(settled_down[0].y, 800)
-    self.assertEqual(settled_down[-1].y, 200)
-    # Settled pass has 0.15s * 60Hz = 9 settle frames at end_y before lift.
-    settled_down_ys = [f.y for f in settled_down if f.btn_touch == 1]
-    self.assertGreaterEqual(settled_down_ys.count(200), 9)
+    # Scroll pass has 0.15s * 60Hz = 9 settle frames at end_y before lift.
+    scroll_down_ys = [f.y for f in swipes[0] if f.btn_touch == 1]
+    self.assertGreaterEqual(scroll_down_ys.count(200), 9)
 
-    fling_down = swipes[4]
-    self.assertEqual(fling_down[0].y, 660)
-    self.assertEqual(fling_down[-1].y, 340)
     # Fling pass has 0 settle frames before lift: no finger-down frame at end_y.
-    fling_down_ys = [f.y for f in fling_down if f.btn_touch == 1]
+    fling_down_ys = [f.y for f in swipes[10] if f.btn_touch == 1]
     self.assertNotIn(340, fling_down_ys)
 
   def test_generate_commands_fling_curve_shape(self) -> None:
-    seq = ScrollSequence(input_rate=240, scroll_count=1, fling=True)
+    seq = ScrollSequence(input_rate=240, scroll_count=1, fling_count=4)
     frames = self._parse_evemu_frames(
       seq.generate_commands(DisplayResolution(1000, 2000))
     )
     swipes = self._group_swipes(frames)
-    # First fling-down swipe (index 4: after 2 settled down + 2 settled up).
-    fling_swipe = swipes[4]
+    # First fling-down swipe (index 10: after 1 scroll pass of 5 down + 5 up).
+    fling_swipe = swipes[10]
     ys = [f.y for f in fling_swipe if f.y is not None]
     # Swiping down moves touch position from y_bottom (1320) to y_top (680).
     self.assertEqual(ys[0], 1320)
@@ -124,7 +122,7 @@ class ScrollSequenceTestCase(BaseCrossbenchTestCase):
     self.assertGreater(end_step, start_step)
 
   def test_generate_commands_trailing_syn_report_with_fling(self) -> None:
-    seq = ScrollSequence(input_rate=240, scroll_count=5, fling=True)
+    seq = ScrollSequence(input_rate=240, scroll_count=1, fling_count=4)
     frames = self._parse_evemu_frames(
       seq.generate_commands(DisplayResolution(1000, 2000))
     )
@@ -134,12 +132,11 @@ class ScrollSequenceTestCase(BaseCrossbenchTestCase):
     self.assertAlmostEqual(
       last_frame.timestamp, seq.sequence_duration().total_seconds()
     )
-    self.assertAlmostEqual(last_frame.timestamp, 83.0)
 
   def test_generate_commands_no_trailing_syn_report_without_fling(
     self,
   ) -> None:
-    seq = ScrollSequence(input_rate=240, scroll_count=5, fling=False)
+    seq = ScrollSequence(input_rate=240, scroll_count=5, fling_count=0)
     frames = self._parse_evemu_frames(
       seq.generate_commands(DisplayResolution(1000, 2000))
     )
@@ -148,6 +145,12 @@ class ScrollSequenceTestCase(BaseCrossbenchTestCase):
     self.assertLess(
       last_frame.timestamp, seq.sequence_duration().total_seconds()
     )
+
+  def test_negative_counts_raise(self) -> None:
+    with self.assertRaisesRegex(ValueError, "--scroll-count must be >= 0"):
+      ScrollSequence(input_rate=240, scroll_count=-1, fling_count=4)
+    with self.assertRaisesRegex(ValueError, "--fling-count must be >= 0"):
+      ScrollSequence(input_rate=240, scroll_count=5, fling_count=-1)
 
 
 if __name__ == "__main__":

@@ -60,23 +60,21 @@ class GeneratorConfig:
 
   @classmethod
   def fling(cls, input_rate: int, scroll_count: int) -> GeneratorConfig:
-    """Returns the config for a combined (drag + fling) scroll pass.
+    """Returns the config for a fling pass (5 swipes down and 5 up per pass).
 
-    Calibrated against Chrome on Android field data (~80% combined vs. ~20%
-    drag-only scrolls; within combined scrolls: ~40/60 drag/fling active time
-    split and ~1.7 screen-heights/s mean peak fling velocity):
-    - swipes_per_direction=4: 12.6s combined (8 * 1.575s) vs. 3.0s drag-only
-      active scroll (4 * 0.75s) per scroll for the ~80/20 split.
+    Calibrated against Chrome on Android field data (~80% fling vs. ~20%
+    scroll passes; within flings: ~40/60 active-swipe vs. inertial-coast
+    time split and ~1.7 screen-heights/s mean peak fling velocity):
     - swipe_duration=625ms, swipe_span=0.32: tuned with LINEAR_POWER_SINE_IN
-      for the ~40% drag portion and ~1.7 H/s mean peak lift velocity.
+      for the ~40% swipe portion and ~1.7 H/s mean peak lift velocity.
     - settle_duration=0ms: lift at peak velocity to trigger inertial coasting.
-    - lift_duration=950ms: ~60% fling portion with headroom for the fling to
+    - lift_duration=950ms: ~60% coast portion with headroom for the fling to
       decelerate before the next swipe.
     """
     return cls(
       input_rate=input_rate,
       scroll_count=scroll_count,
-      swipes_per_direction=4,
+      swipes_per_direction=5,
       swipe_duration=dt.timedelta(milliseconds=625),
       settle_duration=dt.timedelta(milliseconds=0),
       lift_duration=dt.timedelta(milliseconds=950),
@@ -92,7 +90,7 @@ class GeneratorConfig:
   def single_sequence(self) -> dt.timedelta:
     return 2 * self.swipes_per_direction * self.single_cycle
 
-  def sequence_duration(self) -> dt.timedelta:
+  def pass_duration(self) -> dt.timedelta:
     return self.scroll_count * self.single_sequence
 
 
@@ -256,40 +254,48 @@ class ScrollSequence:
   # Chromium's VelocityTracker resets when dt >= 40ms (<= 25Hz); 30Hz adds
   # headroom for timing jitter.
   MIN_FLING_INPUT_RATE: ClassVar[int] = 30
-  # Shortened settled pass (vs. default 5) for an ~80/20 combined/drag-only
-  # scroll time ratio.
-  FLING_SETTLED_SWIPES_PER_DIRECTION: ClassVar[int] = 2
 
   input_rate: int
   scroll_count: int
-  fling: bool
+  fling_count: int = 0
 
   def __post_init__(self) -> None:
     assert self.input_rate > 0
-    assert self.scroll_count > 0
-    if self.fling and self.input_rate < self.MIN_FLING_INPUT_RATE:
+    if self.scroll_count < 0:
+      raise ValueError(f"--scroll-count must be >= 0 (got {self.scroll_count})")
+    if self.fling_count < 0:
+      raise ValueError(f"--fling-count must be >= 0 (got {self.fling_count})")
+    if not self.has_scrolls and not self.has_flings:
       raise ValueError(
-        f"--fling requires --input-rate >= {self.MIN_FLING_INPUT_RATE}Hz "
-        f"(got {self.input_rate}Hz); lower rates fail to trigger flings in "
-        "Chromium's VelocityTracker."
+        "At least one of --scroll-count or --fling-count must be > 0."
+      )
+    if self.has_flings and self.input_rate < self.MIN_FLING_INPUT_RATE:
+      raise ValueError(
+        f"--fling-count > 0 requires --input-rate >= "
+        f"{self.MIN_FLING_INPUT_RATE}Hz (got {self.input_rate}Hz); lower "
+        "rates fail to trigger flings in Chromium's VelocityTracker."
       )
 
   @property
+  def has_flings(self) -> bool:
+    return self.fling_count > 0
+
+  @property
+  def has_scrolls(self) -> bool:
+    return self.scroll_count > 0
+
+  @property
   def configs(self) -> tuple[GeneratorConfig, ...]:
-    scroll_cfg = GeneratorConfig(self.input_rate, self.scroll_count)
-    if not self.fling:
-      return (scroll_cfg,)
-    return (
-      dataclasses.replace(
-        scroll_cfg,
-        swipes_per_direction=self.FLING_SETTLED_SWIPES_PER_DIRECTION,
-      ),
-      GeneratorConfig.fling(self.input_rate, self.scroll_count),
-    )
+    configs: list[GeneratorConfig] = []
+    if self.has_scrolls:
+      configs.append(GeneratorConfig(self.input_rate, self.scroll_count))
+    if self.has_flings:
+      configs.append(GeneratorConfig.fling(self.input_rate, self.fling_count))
+    return tuple(configs)
 
   def sequence_duration(self) -> dt.timedelta:
     return sum(
-      (cfg.sequence_duration() for cfg in self.configs),
+      (cfg.pass_duration() for cfg in self.configs),
       start=dt.timedelta(),
     )
 
@@ -312,8 +318,8 @@ class ScrollSequence:
         # Scroll Up (swipe starts at y_top and moves to y_bottom)
         time = generate_swipes(time, y_top, y_bottom, fixed_x, config, out)
 
-    if self.fling:
-      # Keep virtual uinput device open until the final fling settles.
+    if self.has_flings:
+      # Keep virtual uinput device open until the final fling decelerates.
       EvemuEvent(time).emit(out)
 
     return "\n".join(out) + "\n"
