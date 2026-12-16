@@ -15,6 +15,9 @@ from crossbench.benchmarks.web_power.base import (
   WebPowerStoryFilter,
   _value_or,
 )
+from crossbench.benchmarks.web_power.media_player_layout import (
+  MediaPlayerLayout,
+)
 from crossbench.benchmarks.web_power.volume_helper import (
   AndroidVolumeController,
   VolumeMode,
@@ -22,7 +25,6 @@ from crossbench.benchmarks.web_power.volume_helper import (
 from crossbench.parse import DurationParser, NumberParser
 
 if TYPE_CHECKING:
-  from crossbench.browsers.browser import Browser
   from crossbench.cli.parser import CBArgumentParser
   from crossbench.runner.actions import Actions
   from crossbench.runner.run import Run
@@ -95,6 +97,7 @@ class WebPowerMediaPlaybackStory(WebPowerStory):
     super().__init__(
       name_suffix, site_config, total_duration, stabilization_time
     )
+    self._layout: MediaPlayerLayout | None = None
 
   # This property guesstimates the maximum total duration of setup.
   # The alternative would have been to construct a self._recipe that consists
@@ -103,86 +106,6 @@ class WebPowerMediaPlaybackStory(WebPowerStory):
   @property
   def setup_max_duration(self) -> dt.timedelta:
     return dt.timedelta(seconds=20)
-
-  def _wait_js_condition(self, actions: Actions, js_code: str) -> None:
-    actions.wait_js_condition(js_code, min_interval=0.2, timeout=5.0)
-
-  def _evaluate_with_gesture(self, browser: Browser, js_code: str) -> None:
-    browser.js_with_user_gesture(js_code)
-
-  def _click_element(self, actions: Actions, selector: str) -> None:
-    self._wait_js_condition(actions, f"return !!({selector});")
-    actions.js(f"({selector}).click();")
-
-  def _by_aria_label(self, tag_type: str, label: str) -> str:
-    return f"document.querySelector('{tag_type}[aria-label*=\"{label}\"]')"
-
-  def _by_type_and_text(self, tag_type: str, text: str) -> str:
-    return (
-      f"Array.from(document.querySelectorAll('{tag_type}'))"
-      f".find(el => el.textContent.trim() === '{text}')"
-    )
-
-  def _video_selector(self) -> str:
-    return "document.querySelector('video')"
-
-  # Shows the main player UI overlay containing basic interaction buttons.
-  # If the overlay is already visible, avoid toggling it off.
-  def _show_controls(self, actions: Actions) -> None:
-    settings = "document.querySelector('button[aria-label*=\"Settings\"]')"
-    # If the Settings button is hidden, click the video to show controls.
-    if actions.js(
-      f"let el = {settings}; return !el || el.offsetParent === null;"
-    ):
-      self._click_element(actions, self._video_selector())
-
-  # Opens the settings bottom sheet menu containing playback parameters
-  # (e.g. video quality, stats for nerds, ambient mode toggles).
-  def _enter_settings(self, actions: Actions) -> None:
-    self._show_controls(actions)
-    self._click_element(
-      actions, "document.querySelector('button[aria-label*=\"Settings\"]')"
-    )
-
-  def _set_video_time(self, actions: Actions, target_time: int) -> None:
-    self._wait_js_condition(actions, f"return !!({self._video_selector()});")
-    actions.js(f"{self._video_selector()}.currentTime = {target_time};")
-
-  def _control_video(self, actions: Actions, command: str) -> None:
-    # Wait for the video element to render in the DOM.
-    self._wait_js_condition(actions, f"return !!({self._video_selector()});")
-    actions.js(f"{self._video_selector()}.{command}();")
-    actions.wait(dt.timedelta(seconds=1.0))
-
-  def _pause_video(self, actions: Actions) -> None:
-    self._control_video(actions, "pause")
-
-  def _resume_video(self, actions: Actions) -> None:
-    self._control_video(actions, "play")
-
-  def _has_ambient_mode(self, actions: Actions) -> bool:
-    selector = self._by_type_and_text("span", "Ambient mode")
-    return bool(actions.js(f"return !!({selector});"))
-
-  def _is_ambient_mode_on(self, actions: Actions) -> bool:
-    selector = self._by_type_and_text("span", "Ambient mode")
-    js_code = f"""
-      const el = ({selector})?.closest('[aria-pressed]');
-      return el ? el.getAttribute('aria-pressed') === 'true' : null;
-    """
-    self._wait_js_condition(actions, f"return !!({selector});")
-    state = actions.js(js_code)
-    assert isinstance(state, bool)
-    return state
-
-  def _enter_fullscreen(self, run: Run, actions: Actions) -> None:
-    self._show_controls(actions)
-    selector = "document.querySelector('button[aria-label*=\"screen\"]')"
-    self._wait_js_condition(actions, f"return !!({selector});")
-    self._evaluate_with_gesture(run.browser, f"({selector}).click();")
-    # Fail loudly if the click had no effect, rather than silently measuring
-    # inline playback.
-    self._wait_js_condition(actions, "return !!document.fullscreenElement;")
 
   @override
   def setup(self, run: Run) -> None:
@@ -199,65 +122,42 @@ class WebPowerMediaPlaybackStory(WebPowerStory):
     super().setup(run)
 
     with run.actions("Consent_Banner", verbose=True) as actions:
-      # Wait for the initial page to load, click 'Accept', and programmatically
-      # block until the cookie-save page reload fully completes.
-      # The reload context-switch naturally clears window.__waiting_for_reload.
-      self._wait_js_condition(
-        actions, "return document.readyState === 'complete';"
-      )
-      actions.js("window.__waiting_for_reload = true;")
-      self._click_element(actions, self._by_aria_label("button", "Accept"))
-      self._wait_js_condition(actions, "return !window.__waiting_for_reload;")
-      self._wait_js_condition(
-        actions, "return document.readyState === 'complete';"
-      )
+      MediaPlayerLayout.accept_consent(actions)
+
+    # The player layout depends on the loaded page (e.g. a mobile or a desktop
+    # recorded WPR archive). It is detected after the consent reload, so it
+    # inspects the page that is played back.
+    with run.actions("Detect_Layout", verbose=True) as actions:
+      self._layout = MediaPlayerLayout.detect(actions)
 
     with run.actions("Focus_Tap", verbose=True) as actions:
-      self._click_element(actions, self._video_selector())
+      self._layout.focus_player(actions)
 
     with run.actions("Pause_Video", verbose=True) as actions:
-      self._pause_video(actions)
+      self._layout.pause(actions)
 
     if self.fullscreen:
       with run.actions("Full_Screen", verbose=True) as actions:
-        self._enter_fullscreen(run, actions)
+        self._layout.enter_fullscreen(actions, run.browser)
 
     if self.stats:
       with run.actions("Stats_For_Nerds", verbose=True) as actions:
-        self._enter_settings(actions)
-        self._click_element(
-          actions, self._by_type_and_text("span", "Stats For Nerds")
-        )
+        self._layout.enable_stats(actions)
 
     with run.actions("Set_Quality", verbose=True) as actions:
-      self._enter_settings(actions)
-      self._click_element(actions, self._by_type_and_text("span", "Quality"))
-      self._click_element(actions, self._by_type_and_text("span", "1080p"))
+      self._layout.set_quality(actions, "1080p")
 
     if self.ambient_mode != AmbientMode.UNCHANGED:
       assert self.ambient_mode in (AmbientMode.OFF, AmbientMode.ON)
       is_on = self.ambient_mode == AmbientMode.ON
       with run.actions("Set_Ambient_Mode", verbose=True) as actions:
-        self._enter_settings(actions)
-        if (
-          self._has_ambient_mode(actions)
-          and self._is_ambient_mode_on(actions) != is_on
-        ):
-          self._click_element(
-            actions, self._by_type_and_text("span", "Ambient mode")
-          )
-        else:
-          self._click_element(
-            actions,
-            self._by_aria_label("bottom-sheet-container button", "Close"),
-          )
+        self._layout.set_ambient_mode(actions, is_on)
 
     with run.actions("Seek_To_Start", verbose=True) as actions:
-      self._show_controls(actions)
-      self._set_video_time(actions, 0)
+      self._layout.seek(actions, 0)
 
     with run.actions("Resume_Playback", verbose=True) as actions:
-      self._resume_video(actions)
+      self._layout.resume(actions)
 
   @override
   def run(self, run: Run) -> None:
@@ -272,6 +172,9 @@ class WebPowerMediaPlaybackStory(WebPowerStory):
         actions.wait(self.playback_duration)
 
   def _play_inline_then_fullscreen(self, run: Run, actions: Actions) -> None:
+    assert isinstance(self._layout, MediaPlayerLayout), (
+      "Media player layout must be detected"
+    )
     inline_duration = self.playback_duration * self.inline_ratio
     actions.wait(inline_duration)
     # Keep the measured window at exactly playback_duration: the time it takes
@@ -282,7 +185,7 @@ class WebPowerMediaPlaybackStory(WebPowerStory):
       self.playback_duration - inline_duration
     )
     fullscreen_end = time.monotonic() + fullscreen_duration.total_seconds()
-    self._enter_fullscreen(run, actions)
+    self._layout.enter_fullscreen(actions, run.browser)
     time_left = fullscreen_end - time.monotonic()
     if time_left <= 0:
       logging.warning(

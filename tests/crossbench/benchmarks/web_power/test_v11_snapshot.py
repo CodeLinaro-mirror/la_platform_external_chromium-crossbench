@@ -48,6 +48,9 @@ from crossbench.benchmarks.web_power.media_playback import (
   WebPowerMediaPlaybackBenchmark,
   WebPowerMediaPlaybackStory,
 )
+from crossbench.benchmarks.web_power.media_player_layout import (
+  MediaPlayerLayout,
+)
 from crossbench.benchmarks.web_power.page_load import (
   WebPowerPageLoadBenchmark,
   WebPowerPageLoadStory,
@@ -427,6 +430,12 @@ _CONTROLS_HIDDEN: Final[str] = (
   f"let el = {_SETTINGS}; return !el || el.offsetParent === null;"
 )
 _PAGE_COMPLETE: Final[str] = "return document.readyState === 'complete';"
+# Layout detection: the page's root element tells the mobile
+# (ytm-app) and desktop (ytd-app) layouts apart. v1.1 pages are mobile.
+_FIND_ROOTS: Final[str] = (
+  "return arguments[0].filter(tag => !!document.querySelector(tag));"
+)
+_MOBILE_PAGE: Final[Mapping[str, object]] = {_FIND_ROOTS: ["ytm-app"]}
 
 type _Step = tuple[object, ...]
 type _Block = tuple[str, str | None, tuple[_Step, ...]]
@@ -511,6 +520,19 @@ def _media_actions(
         _wait_js(_PAGE_COMPLETE),
       ),
     ),
+    (
+      "Detect_Layout",
+      None,
+      (
+        (
+          *_wait_js(
+            "return arguments[0].some(tag => !!document.querySelector(tag));"
+          ),
+          (["ytm-app", "ytd-app"],),
+        ),
+        ("js", _FIND_ROOTS, (["ytm-app", "ytd-app"],)),
+      ),
+    ),
     ("Focus_Tap", None, _click(_VIDEO)),
     (
       "Pause_Video",
@@ -575,17 +597,22 @@ class _MediaPageState:
 _V11_MEDIA_PAGE_STATES: Final[tuple[_MediaPageState, ...]] = (
   _MediaPageState(
     "controls visible, no ambient mode toggle",
-    {},
+    _MOBILE_PAGE,
     _media_actions(controls_hidden=False, ambient_mode_on=None),
   ),
   _MediaPageState(
     "controls hidden, ambient mode on",
-    {_CONTROLS_HIDDEN: True, _HAS_AMBIENT: True, _IS_AMBIENT_ON: True},
+    {
+      **_MOBILE_PAGE,
+      _CONTROLS_HIDDEN: True,
+      _HAS_AMBIENT: True,
+      _IS_AMBIENT_ON: True,
+    },
     _media_actions(controls_hidden=True, ambient_mode_on=True),
   ),
   _MediaPageState(
     "controls visible, ambient mode off",
-    {_HAS_AMBIENT: True, _IS_AMBIENT_ON: False},
+    {**_MOBILE_PAGE, _HAS_AMBIENT: True, _IS_AMBIENT_ON: False},
     _media_actions(controls_hidden=False, ambient_mode_on=False),
   ),
 )
@@ -618,15 +645,31 @@ class _ActionRecorder:
   def _record(self, *step: object) -> None:
     self._blocks[-1][2].append(step)
 
-  def js(self, code: str) -> object:
+  def js(self, code: str, arguments: Sequence[object] = ()) -> object:
     code = _normalize_js(code)
-    self._record("js", code)
+    self._record("js", code, *self._arguments(arguments))
     return self._js_results.get(code, False)
 
   def wait_js_condition(
-    self, code: str, min_interval: float, timeout: float
+    self,
+    code: str,
+    min_interval: float,
+    timeout: float,
+    arguments: Sequence[object] = (),
   ) -> None:
-    self._record("wait_js", _normalize_js(code), min_interval, timeout)
+    self._record(
+      "wait_js",
+      _normalize_js(code),
+      min_interval,
+      timeout,
+      *self._arguments(arguments),
+    )
+
+  def _arguments(self, arguments: Sequence[object]) -> tuple[object, ...]:
+    """JS arguments are only recorded when present, as an extra element."""
+    if not arguments:
+      return ()
+    return (tuple(arguments),)
 
   def wait(self, duration: dt.timedelta) -> None:
     self._record("wait", duration)
@@ -847,7 +890,7 @@ class WebPowerV11SnapshotTestCase(BaseWebPowerBenchmarkTestCase):
               media_playback, "AndroidVolumeController"
             ) as volume_controller_cls,
             mock.patch.object(
-              WebPowerMediaPlaybackStory,
+              MediaPlayerLayout,
               "_evaluate_with_gesture",
               side_effect=recorder.evaluate_with_gesture,
             ),

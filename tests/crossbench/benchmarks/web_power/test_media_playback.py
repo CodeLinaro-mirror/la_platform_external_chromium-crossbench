@@ -5,14 +5,20 @@
 import argparse
 import datetime as dt
 import time
-from typing import Final, override
+from typing import TYPE_CHECKING, Final, Sequence, override
 from unittest import mock
 
+from crossbench.benchmarks.web_power import media_playback
 from crossbench.benchmarks.web_power.base import WebPowerSiteConfig
 from crossbench.benchmarks.web_power.media_playback import (
   AmbientMode,
   WebPowerMediaPlaybackBenchmark,
   WebPowerMediaPlaybackStory,
+)
+from crossbench.benchmarks.web_power.media_player_layout import (
+  DesktopMediaPlayerLayout,
+  MediaPlayerLayout,
+  MobileMediaPlayerLayout,
 )
 from crossbench.benchmarks.web_power.volume_helper import VolumeMode
 from crossbench.runner.timing import Timing
@@ -22,7 +28,18 @@ from tests.crossbench.benchmarks.web_power.test_base import (
   BaseWebPowerBenchmarkTestCase,
 )
 
+if TYPE_CHECKING:
+  from tests.crossbench.mock_browser import MockBrowser
+
 _PLAYBACK: Final[dt.timedelta] = dt.timedelta(seconds=100)
+# Each layout, with the fullscreen button that it taps.
+_FULLSCREEN_BUTTONS: Final[tuple[tuple[MediaPlayerLayout, str], ...]] = (
+  (
+    MobileMediaPlayerLayout(),
+    MobileMediaPlayerLayout._by_aria_label("button", "screen"),
+  ),
+  (DesktopMediaPlayerLayout(), DesktopMediaPlayerLayout._FULLSCREEN),
+)
 
 
 def _create_story(
@@ -65,8 +82,17 @@ class _PlaybackPage:
     self.run.actions.return_value.__enter__.return_value = self.actions
     self.run.browser.js_with_user_gesture.side_effect = self._tap
 
-  def play(self, story: WebPowerMediaPlaybackStory) -> None:
-    """Runs the story's measured playback against this page."""
+  def play(
+    self,
+    story: WebPowerMediaPlaybackStory,
+    layout: MediaPlayerLayout | None = None,
+  ) -> None:
+    """Runs the story's measured playback against this page.
+
+    The page has the given layout (mobile by default), as if story.setup()
+    had detected it.
+    """
+    story._layout = layout or MobileMediaPlayerLayout()
     with mock.patch.object(time, "monotonic", self._monotonic):
       story.run(self.run)
 
@@ -90,6 +116,94 @@ class _PlaybackPage:
     del kwargs
     if "fullscreenElement" in js_code and not self.is_fullscreen:
       raise TimeoutError("Timed out waiting for fullscreen")
+
+
+_URL: Final[str] = "https://youtube.com"
+
+# The tests below answer the JS run by story.setup() in call order. Every JS
+# wait is met on the first poll, and None answers JS whose result is unused.
+_MET: Final[bool] = True
+# Waits for an element, then clicks it.
+_CLICK: Final[tuple[object, ...]] = (_MET, None)
+# Waits for the video, then calls pause(), play() or sets currentTime.
+_VIDEO_CONTROL: Final[tuple[object, ...]] = (_MET, None)
+# Waits for the load, flags the reload, clicks 'Accept', waits for the reload.
+_CONSENT: Final[tuple[object, ...]] = (_MET, None, *_CLICK, _MET, _MET)
+
+
+def _detect(root_tag: str) -> tuple[object, ...]:
+  """Waits for a known root element, then lists the roots."""
+  return (_MET, [root_tag])
+
+
+# A mobile page with visible controls and ambient mode on.
+_MOBILE_SETUP_JS_RESULTS: Final[tuple[object, ...]] = (
+  *_CONSENT,
+  *_detect("ytm-app"),
+  *_CLICK,  # Focus_Tap
+  *_VIDEO_CONTROL,  # Pause_Video
+  False,  # Full_Screen: the controls are visible.
+  _MET,  # Full_Screen: the button is found, then clicked with a gesture.
+  _MET,  # Full_Screen: the page is in fullscreen.
+  False,  # Set_Quality: the controls are visible.
+  *_CLICK,  # Settings
+  *_CLICK,  # Quality
+  *_CLICK,  # 1080p
+  False,  # Set_Ambient_Mode: the controls are visible.
+  *_CLICK,  # Settings
+  True,  # The ambient mode toggle exists.
+  _MET,
+  True,  # Ambient mode is on.
+  *_CLICK,  # Ambient mode toggle
+  False,  # Seek_To_Start: the controls are visible.
+  *_VIDEO_CONTROL,  # Seek_To_Start
+  *_VIDEO_CONTROL,  # Resume_Playback
+)
+
+# A desktop page with a Premium quality upsell and ambient mode off.
+_DESKTOP_SETUP_JS_RESULTS: Final[tuple[object, ...]] = (
+  *_CONSENT,
+  *_detect("ytd-app"),
+  *_CLICK,  # Focus_Tap
+  *_VIDEO_CONTROL,  # Pause_Video
+  _MET,  # Full_Screen: the button is found, then clicked with a gesture.
+  _MET,  # Full_Screen: the page is in fullscreen.
+  _MET,  # Stats_For_Nerds: the player is found.
+  None,  # The context menu is opened.
+  *_CLICK,  # Stats for nerds
+  False,  # Set_Quality: the settings menu is closed.
+  *_CLICK,  # Settings
+  _MET,  # The settings menu is visible.
+  *_CLICK,  # Quality
+  _MET,  # The quality submenu is rendered.
+  ["1080p Premium Enhanced bitrate", "1080p HD"],
+  *_CLICK,  # 1080p HD
+  False,  # Set_Ambient_Mode: the settings menu is closed.
+  *_CLICK,  # Settings
+  _MET,  # The settings menu is visible.
+  True,  # The ambient mode toggle exists.
+  _MET,
+  False,  # Ambient mode is off.
+  *_CLICK,  # Ambient mode toggle
+  *_CLICK,  # Settings, to close the menu.
+  *_VIDEO_CONTROL,  # Seek_To_Start
+  *_VIDEO_CONTROL,  # Resume_Playback
+)
+
+
+def _page_actions(browser: MockBrowser) -> list[str]:
+  """Returns the invoked JS that acts on the page, skipping JS queries."""
+  scripts = [js.script for js in browser.invoked_js]
+  return [
+    script
+    for script in scripts
+    if isinstance(script, str)
+    and not script.lstrip().startswith(("return", "let ", "const "))
+  ]
+
+
+def _click(selector: str) -> str:
+  return f"({selector}).click();"
 
 
 class WebPowerMediaPlaybackStoryTestCase(BaseCrossbenchTestCase):
@@ -174,11 +288,19 @@ class WebPowerMediaPlaybackStoryTestCase(BaseCrossbenchTestCase):
         self.assertEqual(page.events, [("wait", _PLAYBACK)])
 
   def test_run_inline_ratio_enters_fullscreen_part_way(self) -> None:
-    page = _PlaybackPage()
-    page.play(_create_story(inline_ratio=0.55))
-    self.assertEqual([kind for kind, _ in page.events], ["wait", "tap", "wait"])
-    self.assertEqual(page.events[0], ("wait", _PLAYBACK * 0.55))
-    self.assertTrue(page.is_fullscreen)
+    for layout, button in _FULLSCREEN_BUTTONS:
+      with self.subTest(layout=type(layout).__name__):
+        page = _PlaybackPage()
+        page.play(_create_story(inline_ratio=0.55), layout)
+        self.assertEqual(
+          page.events,
+          [
+            ("wait", _PLAYBACK * 0.55),
+            ("tap", _click(button)),
+            ("wait", _PLAYBACK * 0.45),
+          ],
+        )
+        self.assertTrue(page.is_fullscreen)
 
   def test_run_inline_ratio_keeps_playback_duration(self) -> None:
     # Entering fullscreen takes time, which must come out of the fullscreen
@@ -221,40 +343,155 @@ class WebPowerMediaPlaybackStoryTestCase(BaseCrossbenchTestCase):
         )
 
   def test_run_inline_ratio_fails_if_fullscreen_does_not_start(self) -> None:
-    page = _PlaybackPage(fullscreen_works=False)
-    with self.assertRaises(TimeoutError):
-      page.play(_create_story(inline_ratio=0.55))
+    for layout, _ in _FULLSCREEN_BUTTONS:
+      with self.subTest(layout=type(layout).__name__):
+        page = _PlaybackPage(fullscreen_works=False)
+        with self.assertRaises(TimeoutError):
+          page.play(_create_story(inline_ratio=0.55), layout)
 
-  def test_evaluate_with_gesture_delegates_to_browser(self) -> None:
+  def test_setup_drives_detected_layout(self) -> None:
     story = WebPowerMediaPlaybackStory(
       name_suffix="test",
       site_config=WebPowerSiteConfig(url="https://youtube.com"),
+      stats=True,
+      ambient_mode=AmbientMode.ON,
     )
-    browser = mock.Mock()
-    story._evaluate_with_gesture(browser, "button.click();")
-    browser.js_with_user_gesture.assert_called_once_with("button.click();")
+    layout = mock.create_autospec(DesktopMediaPlayerLayout, instance=True)
+    run = mock.MagicMock()
+    run.browser_platform.is_android = True
+    with (
+      mock.patch.object(media_playback, "AndroidVolumeController"),
+      mock.patch.object(MediaPlayerLayout, "detect", return_value=layout),
+    ):
+      story.setup(run)
 
-  def test_has_ambient_mode(self) -> None:
+    block_names = [call.args[0] for call in run.actions.call_args_list]
+    self.assertEqual(
+      block_names,
+      [
+        "Show URL",
+        "Stabilization",
+        "Consent_Banner",
+        "Detect_Layout",
+        "Focus_Tap",
+        "Pause_Video",
+        "Full_Screen",
+        "Stats_For_Nerds",
+        "Set_Quality",
+        "Set_Ambient_Mode",
+        "Seek_To_Start",
+        "Resume_Playback",
+      ],
+    )
+    self.assertEqual(
+      [call[0] for call in layout.method_calls],
+      [
+        "focus_player",
+        "pause",
+        "enter_fullscreen",
+        "enable_stats",
+        "set_quality",
+        "set_ambient_mode",
+        "seek",
+        "resume",
+      ],
+    )
+    layout.enter_fullscreen.assert_called_once_with(mock.ANY, run.browser)
+    layout.set_quality.assert_called_once_with(mock.ANY, "1080p")
+    layout.set_ambient_mode.assert_called_once_with(mock.ANY, True)
+    layout.seek.assert_called_once_with(mock.ANY, 0)
+
+  def _run_setup(
+    self, story: WebPowerMediaPlaybackStory, js_results: Sequence[object]
+  ) -> tuple[MockBrowser, mock.MagicMock]:
+    """Runs story.setup() on a mock browser that answers with js_results."""
+    browser = self.browsers[0]
+    mock_run = self.mock_run(browser=browser)
+    for result in js_results:
+      browser.expect_js(result=result)
+    with mock.patch.object(browser, "js_with_user_gesture") as gesture:
+      story.setup(mock_run)
+    self.assertSequenceEqual(browser.expected_js, [])
+    self.assertEqual(browser.url_list, [_URL])
+    # The layout is detected on the page reloaded after accepting consent.
+    scripts = [js.script for js in browser.invoked_js]
+    reload_index = scripts.index("return !window.__waiting_for_reload;")
+    detect_index = scripts.index(
+      "return arguments[0].some(tag => !!document.querySelector(tag));"
+    )
+    self.assertGreater(detect_index, reload_index)
+    return browser, gesture
+
+  def test_setup_on_mobile_page(self) -> None:
     story = WebPowerMediaPlaybackStory(
       name_suffix="test",
-      site_config=WebPowerSiteConfig(url="https://youtube.com"),
+      site_config=WebPowerSiteConfig(url=_URL),
+      volume=VolumeMode.UNCHANGED,
+      ambient_mode=AmbientMode.OFF,
     )
-    mock_actions = mock.MagicMock()
-    mock_actions.js.return_value = True
-    self.assertTrue(story._has_ambient_mode(mock_actions))
-    mock_actions.js.return_value = False
-    self.assertFalse(story._has_ambient_mode(mock_actions))
+    browser, gesture = self._run_setup(story, _MOBILE_SETUP_JS_RESULTS)
 
-  def test_is_ambient_mode_on(self) -> None:
+    layout = MobileMediaPlayerLayout()
+    video = layout._VIDEO_SELECTOR
+    settings = _click(layout._settings_button())
+    gesture.assert_called_once_with(
+      _click(layout._by_aria_label("button", "screen"))
+    )
+    self.assertEqual(
+      _page_actions(browser),
+      [
+        "window.__waiting_for_reload = true;",
+        _click(layout._by_aria_label("button", "Accept")),
+        _click(video),
+        f"{video}.pause();",
+        settings,
+        _click(layout._by_selector_and_text("span", "Quality")),
+        _click(layout._by_selector_and_text("span", "1080p")),
+        settings,
+        _click(layout._ambient_mode_toggle()),
+        f"{video}.currentTime = 0;",
+        f"{video}.play();",
+      ],
+    )
+
+  def test_setup_on_desktop_page(self) -> None:
     story = WebPowerMediaPlaybackStory(
       name_suffix="test",
-      site_config=WebPowerSiteConfig(url="https://youtube.com"),
+      site_config=WebPowerSiteConfig(url=_URL),
+      stats=True,
+      volume=VolumeMode.UNCHANGED,
+      ambient_mode=AmbientMode.ON,
     )
-    mock_actions = mock.MagicMock()
-    mock_actions.js.return_value = True
-    self.assertTrue(story._is_ambient_mode_on(mock_actions))
-    mock_actions.js.return_value = False
-    self.assertFalse(story._is_ambient_mode_on(mock_actions))
+    browser, gesture = self._run_setup(story, _DESKTOP_SETUP_JS_RESULTS)
+
+    layout = DesktopMediaPlayerLayout()
+    video = layout._VIDEO_SELECTOR
+    settings = _click(layout._SETTINGS)
+    gesture.assert_called_once_with(_click(layout._FULLSCREEN))
+    self.assertEqual(
+      _page_actions(browser),
+      [
+        "window.__waiting_for_reload = true;",
+        _click(layout._by_aria_label("button", "Accept")),
+        _click(video),
+        f"{video}.pause();",
+        f"({layout._PLAYER}).dispatchEvent(new MouseEvent('contextmenu', "
+        "{bubbles: true, cancelable: true}));",
+        _click(
+          layout._by_selector_and_text(
+            layout._CONTEXT_MENU_LABEL, "Stats for nerds"
+          )
+        ),
+        settings,
+        _click(layout._menu_label("Quality")),
+        _click(layout._menu_label("1080p HD")),
+        settings,
+        _click(layout._ambient_mode_toggle()),
+        settings,
+        f"{video}.currentTime = 0;",
+        f"{video}.play();",
+      ],
+    )
 
 
 class WebPowerMediaPlaybackBenchmarkTestCase(BaseWebPowerBenchmarkTestCase):
