@@ -24,12 +24,14 @@ LANGUAGE_MODEL_QUALITY_API: Final[ChiaPerfApiConfig] = ChiaPerfApiConfig.create(
     "mmlu",
     "mmmu",
     "librispeech",
+    "quac",
   ),
   models=LANGUAGE_MODEL_API.models,
   substories=(
     ChiaPerfSubstoryConfig("mmlu"),
     ChiaPerfSubstoryConfig("mmmu"),
     ChiaPerfSubstoryConfig("librispeech"),
+    ChiaPerfSubstoryConfig("quac"),
   ),
   substory_duration=dt.timedelta(minutes=5),
 )
