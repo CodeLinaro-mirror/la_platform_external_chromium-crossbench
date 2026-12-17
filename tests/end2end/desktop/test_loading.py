@@ -14,6 +14,7 @@ from crossbench.action_runner.virtual_device.all import DEFAULT_VIRTUAL_DEVICES
 from crossbench.benchmarks.loading.input_source import InputSource
 from crossbench.cli.cli import CrossBenchCLI
 from crossbench.cli.config.browser import BrowserConfig
+from crossbench.plt.macos_input import CtypesMacOSInputApi
 from tests import test_helper
 
 if TYPE_CHECKING:
@@ -59,6 +60,8 @@ class TestDesktopLoading:
         InputSource.MOUSE,
         InputSource.TOUCH,
       )
+    if platform.is_macos:
+      return input_source in (InputSource.KEYBOARD, InputSource.MOUSE)
     return False
 
   def focus_text_input_action(
@@ -98,6 +101,16 @@ class TestDesktopLoading:
       pytest.skip(
         f"Native input injection ('{input_source}') requires a display on "
         f"{platform}"
+      )
+    if (
+      platform.is_macos
+      and platform.is_local
+      and not CtypesMacOSInputApi().is_accessibility_trusted()
+    ):
+      # The CI bots don't grant the Accessibility permission.
+      pytest.skip(
+        f"Native input injection ('{input_source}') requires the macOS "
+        "Accessibility permission"
       )
 
   def run_loading_test(
@@ -290,6 +303,59 @@ class TestDesktopLoading:
 
     self.run_loading_test(browser_config, page_config, test_env)
 
+  def test_modifier_key(self, browser_config: str, test_env: TestEnv) -> None:
+    self.check_input_source_supported(browser_config, InputSource.KEYBOARD)
+    test_page = urllib.parse.quote("""
+<!DOCTYPE html>
+<html>
+<body>
+  <textarea id="input"></textarea>
+  <script>
+    const seen = new Set();
+    function record(e) {
+      if (e.code !== 'ShiftLeft') return;
+      seen.add(e.type);
+      if (seen.has('keydown') && seen.has('keyup')) {
+        document.body.id = 'modifier-seen';
+      }
+    }
+    window.addEventListener('keydown', record);
+    window.addEventListener('keyup', record);
+  </script>
+</body>
+</html>
+""")
+    page_config = {
+      "pages": {
+        "ModifierKeyTest": {
+          "actions": [
+            {
+              "action": "get",
+              "url": f"data:text/html;charset=utf-8,{test_page}",
+              "ready_state": "complete",
+            },
+            self.focus_text_input_action(browser_config, InputSource.KEYBOARD),
+            {
+              "action": "raw_input",
+              "source": str(InputSource.KEYBOARD),
+              "events": [
+                {"event": "key", "key_code": "ShiftLeft", "is_down": True},
+                {"event": "wait", "duration": "100ms"},
+                {"event": "key", "key_code": "ShiftLeft", "is_down": False},
+              ],
+            },
+            {
+              "action": "wait_for_element",
+              "selector": "body[id='modifier-seen']",
+              "timeout": "5s",
+            },
+          ],
+        },
+      },
+    }
+
+    self.run_loading_test(browser_config, page_config, test_env)
+
   @pytest.mark.parametrize("input_source", [InputSource.TOUCH, InputSource.JS])
   def test_scroll(
     self, browser_config: str, input_source: InputSource, test_env: TestEnv
@@ -371,13 +437,18 @@ class TestDesktopLoading:
 <html>
 <body style="margin: 0; width: 100vw; height: 100vh;">
   <script>
-    let startPoint = null;
+    // Track the top-left-most point seen rather than the first event: the
+    // browser can report the cursor's previous position on page load, which
+    // may lie anywhere relative to the injected path.
+    let minPoint = null;
     window.addEventListener('mousemove', (e) => {
-      if (!startPoint) {
-        startPoint = { x: e.clientX, y: e.clientY };
+      if (!minPoint) {
+        minPoint = { x: e.clientX, y: e.clientY };
         return;
       }
-      if (e.clientX > startPoint.x + 50 && e.clientY > startPoint.y + 50) {
+      minPoint.x = Math.min(minPoint.x, e.clientX);
+      minPoint.y = Math.min(minPoint.y, e.clientY);
+      if (e.clientX > minPoint.x + 50 && e.clientY > minPoint.y + 50) {
         document.body.id = 'mouse-moved';
       }
     });

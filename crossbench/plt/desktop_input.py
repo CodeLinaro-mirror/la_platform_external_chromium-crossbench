@@ -4,7 +4,7 @@
 """Shared scheduling and device handling for desktop native input injection.
 
 Subclasses translate crossbench InputEvents into OS input (see
-crossbench.plt.win_input). The base class
+crossbench.plt.win_input and crossbench.plt.macos_input). The base class
 manages the virtual devices, checks that every event matches its device type
 and replays event sequences against absolute deadlines.
 """

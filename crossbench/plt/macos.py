@@ -15,7 +15,7 @@ import subprocess
 import time
 import traceback as tb
 from subprocess import SubprocessError
-from typing import TYPE_CHECKING, Final, Iterator, cast, override
+from typing import TYPE_CHECKING, Final, Iterable, Iterator, cast, override
 
 from crossbench import path as pth
 from crossbench.helper.size import Size
@@ -24,10 +24,19 @@ from crossbench.plt.display_info import (
   DisplayRefreshRateResult,
   DisplayResolution,
 )
+from crossbench.plt.macos_input import (
+  CtypesMacOSInputApi,
+  MacOSInputApi,
+  MacOSInputInjector,
+)
 from crossbench.plt.posix import PosixPlatform, PosixVersion
 from crossbench.plt.signals import MacOSSignals
 
 if TYPE_CHECKING:
+  from crossbench.action_runner.input_events import InputEvent
+  from crossbench.action_runner.virtual_device.virtual_device_config import (
+    VirtualDeviceConfig,
+  )
   from crossbench.plt.base import CPUFreqInfo
   from crossbench.plt.details import MacOsSystemDetails
   from crossbench.plt.display_info import DisplayInfo
@@ -97,6 +106,42 @@ class MacOSPlatform(PosixPlatform):
   def __init__(self) -> None:
     super().__init__()
     self._default_display_mode: ctypes.c_void_p | None = None
+    # Lazily created on first use, see _input_injector().
+    self._macos_input_injector: MacOSInputInjector | None = None
+
+  def _create_macos_input_api(self) -> MacOSInputApi:
+    return CtypesMacOSInputApi()
+
+  def _input_injector(self) -> MacOSInputInjector:
+    if self._macos_input_injector is None:
+      self.assert_is_local()
+      self._macos_input_injector = MacOSInputInjector(
+        self._create_macos_input_api(),
+        sleep=self.sleep,
+        setup_devices=self.setup_virtual_devices,
+      )
+    return self._macos_input_injector
+
+  @override
+  def setup_virtual_devices(
+    self, virtual_devices: tuple[VirtualDeviceConfig, ...]
+  ) -> None:
+    if virtual_devices:
+      self._input_injector().setup_virtual_devices(virtual_devices)
+    super().setup_virtual_devices(virtual_devices)
+
+  @override
+  def teardown_virtual_devices(self) -> None:
+    # Avoid creating the injector (and loading CoreGraphics) just for teardown.
+    if injector := self._macos_input_injector:
+      injector.teardown_virtual_devices()
+    super().teardown_virtual_devices()
+
+  @override
+  def inject_input_events(
+    self, device_name: str, events: Iterable[InputEvent]
+  ) -> None:
+    self._input_injector().inject_input_events(device_name, events)
 
   @property
   @override

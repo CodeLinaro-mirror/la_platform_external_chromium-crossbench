@@ -47,6 +47,7 @@ from crossbench.plt.ios import IOSPlatform
 from crossbench.plt.linux import LinuxPlatform, RemoteLinuxPlatform
 from crossbench.plt.linux_ssh import LinuxSshPlatform
 from crossbench.plt.macos import MacOSPlatform
+from crossbench.plt.macos_input import CGPoint, MacOSInputApi
 from crossbench.plt.port_manager import LocalPortManager, PortManager
 from crossbench.plt.process_meminfo import ProcessMeminfo
 from crossbench.plt.pyodide import PyodidePlatform
@@ -798,8 +799,45 @@ class ChromeOsSshMockPlatform(PosixMockPlatformMixin, ChromeOsSshPlatform):
   pass
 
 
+class MockMacOSInputApi(MacOSInputApi):
+  """Records native macOS input instead of injecting it."""
+
+  def __init__(self) -> None:
+    self.keyboard_events: Final[list[tuple[int, bool, int]]] = []
+    self.mouse_events: Final[list[tuple[int, float, float, int, int]]] = []
+
+  @override
+  def post_keyboard_event(
+    self, virtual_key: int, is_down: bool, flags: int
+  ) -> None:
+    self.keyboard_events.append((virtual_key, is_down, flags))
+
+  @override
+  def post_mouse_event(
+    self, event_type: int, position: CGPoint, button: int, flags: int
+  ) -> None:
+    self.mouse_events.append(
+      (event_type, position.x, position.y, button, flags)
+    )
+
+  @override
+  def backing_scale_factor(self) -> float:
+    return 1.0
+
+  @override
+  def is_accessibility_trusted(self) -> bool:
+    return True
+
+  @override
+  def cursor_position(self) -> CGPoint:
+    return CGPoint(0.0, 0.0)
+
+
 class MacOsMockPlatform(PosixMockPlatformMixin, MacOSPlatform):
-  pass
+  @override
+  def _create_macos_input_api(self) -> MacOSInputApi:
+    # Never load CoreGraphics or inject live input from unit tests.
+    return MockMacOSInputApi()
 
 
 class MacIOSMockPlatform(PosixMockPlatformMixin, IOSPlatform):
