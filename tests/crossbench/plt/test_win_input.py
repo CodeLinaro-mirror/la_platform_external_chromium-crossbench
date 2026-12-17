@@ -28,10 +28,10 @@ from crossbench.action_runner.virtual_device.touchscreen import (
   TouchscreenVirtualDeviceConfig,
 )
 from crossbench.benchmarks.loading.point import Point
+from crossbench.plt.base import INPUT_DRAIN_BUFFER
 from crossbench.plt.win import WinPlatform
 from crossbench.plt.win_input import (
   DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-  INPUT_DRAIN_BUFFER,
   INPUT_KEYBOARD,
   INPUT_MOUSE,
   KEYEVENTF_EXTENDEDKEY,

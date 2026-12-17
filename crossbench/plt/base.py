@@ -159,6 +159,11 @@ def _next_id() -> int:
 
 DEFAULT_CACHE_DIR: Final = pth.LocalPath(__file__).parents[2] / "cache"
 
+# Buffer added to the sleep duration after injection to allow the OS input
+# pipeline (and on Linux the virtual device process) to fully drain and
+# dispatch queued events before Crossbench proceeds.
+INPUT_DRAIN_BUFFER: Final[dt.timedelta] = dt.timedelta(milliseconds=300)
+
 
 class Platform(abc.ABC):
   SEARCH_PATHS: tuple[pth.AnyPath, ...] = ()

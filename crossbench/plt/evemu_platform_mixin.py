@@ -28,7 +28,7 @@ from crossbench.action_runner.virtual_device.pointing import (
 from crossbench.action_runner.virtual_device.virtual_device_type import (
   VirtualDeviceType,
 )
-from crossbench.plt.base import Platform
+from crossbench.plt.base import INPUT_DRAIN_BUFFER, Platform
 
 if TYPE_CHECKING:
   from crossbench.action_runner.config import VirtualDeviceConfig
@@ -175,10 +175,6 @@ DEVICE_SETTLE_DELAY: Final[dt.timedelta] = dt.timedelta(milliseconds=500)
 # from discarding inter-event delays in "catch-up" mode due to transport latency
 # or clock drift.
 INPUT_LEAD_BUFFER: Final[dt.timedelta] = dt.timedelta(milliseconds=200)
-# Buffer added to the sleep duration after injection to allow the virtual
-# device process and OS input pipeline to fully drain and dispatch queued
-# events before Crossbench proceeds.
-INPUT_DRAIN_BUFFER: Final[dt.timedelta] = dt.timedelta(milliseconds=300)
 # Initial non-zero timestamp used for relative-delta players (like evemu-play),
 # which treat {tv_sec=0, tv_usec=0} as an uninitialized sentinel and would
 # otherwise skip the delay between the first and second events.

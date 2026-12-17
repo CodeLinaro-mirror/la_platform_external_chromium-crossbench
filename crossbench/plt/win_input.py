@@ -34,11 +34,8 @@ import time
 from typing import (
   TYPE_CHECKING,
   Callable,
-  ClassVar,
   Final,
-  Iterable,
   Iterator,
-  Mapping,
   NoReturn,
   Sequence,
   override,
@@ -53,13 +50,15 @@ from crossbench.action_runner.input_events import (
   MouseButtonEvent,
   MouseMoveEvent,
   TouchEvent,
-  WaitEvent,
 )
-from crossbench.action_runner.virtual_device.all import DEFAULT_VIRTUAL_DEVICES
 from crossbench.action_runner.virtual_device.virtual_device_type import (
   VirtualDeviceType,
 )
-from crossbench.plt.evemu_platform_mixin import INPUT_DRAIN_BUFFER
+from crossbench.plt.desktop_input import (
+  DesktopInputInjector,
+  DesktopVirtualDevice,
+  SetupDevicesCallback,
+)
 
 if TYPE_CHECKING:
   from crossbench.action_runner.virtual_device.virtual_device_config import (
@@ -444,9 +443,7 @@ class CtypesWin32InputApi(Win32InputApi):
 
 
 @dataclasses.dataclass
-class _WinVirtualDevice:
-  name: str
-  device_type: VirtualDeviceType
+class _WinVirtualDevice(DesktopVirtualDevice):
   touch_device: int | None = None
   # Active touch contacts by slot (only used for touchscreens).
   contacts: dict[int, Point] = dataclasses.field(default_factory=dict)
@@ -454,137 +451,51 @@ class _WinVirtualDevice:
   last_touch_frame: float | None = None
 
 
-class WinInputInjector:
+class WinInputInjector(DesktopInputInjector[_WinVirtualDevice]):
   """Injects crossbench InputEvents as native Windows input."""
-
-  _DEFAULT_DEVICES: ClassVar[Mapping[str, VirtualDeviceConfig]] = immutabledict(
-    {device.name: device for device in DEFAULT_VIRTUAL_DEVICES.values()}
-  )
-  _EVENT_DEVICE_TYPES: ClassVar[
-    Mapping[type[InputEvent], VirtualDeviceType]
-  ] = immutabledict(
-    {
-      KeyEvent: VirtualDeviceType.KEYBOARD,
-      MouseMoveEvent: VirtualDeviceType.MOUSE,
-      MouseButtonEvent: VirtualDeviceType.MOUSE,
-      TouchEvent: VirtualDeviceType.TOUCHSCREEN,
-    }
-  )
 
   def __init__(
     self,
     api: Win32InputApi,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.perf_counter,
-    setup_devices: Callable[[tuple[VirtualDeviceConfig, ...]], None]
-    | None = None,
+    setup_devices: SetupDevicesCallback | None = None,
   ) -> None:
+    super().__init__(sleep, monotonic, setup_devices)
     self._api: Final[Win32InputApi] = api
-    self._sleep: Final[Callable[[float], None]] = sleep
-    self._monotonic: Final[Callable[[], float]] = monotonic
-    # Lazily created default devices are set up through the platform, so that
-    # Platform.virtual_devices also lists them (see WinPlatform).
-    self._setup_devices: Final[
-      Callable[[tuple[VirtualDeviceConfig, ...]], None]
-    ] = setup_devices or self.setup_virtual_devices
-    self._devices: Final[dict[str, _WinVirtualDevice]] = {}
 
-  def setup_virtual_devices(
-    self, virtual_devices: Iterable[VirtualDeviceConfig]
-  ) -> None:
-    for device_config in virtual_devices:
-      self._init_device(device_config.name, device_config.device_type)
-
-  def teardown_virtual_devices(self) -> None:
-    for device in self._devices.values():
-      if touch_device := device.touch_device:
-        self._api.destroy_touch_device(touch_device)
-    self._devices.clear()
-
-  def _init_device(
-    self, name: str, device_type: VirtualDeviceType
+  @override
+  def _create_device(
+    self, device_config: VirtualDeviceConfig
   ) -> _WinVirtualDevice:
-    if device := self._devices.get(name):
-      return device
+    device_type = device_config.device_type
     touch_device: int | None = None
     if device_type == VirtualDeviceType.TOUCHSCREEN:
       touch_device = self._api.create_touch_device(MAX_TOUCH_CONTACTS)
-    elif device_type not in (
-      VirtualDeviceType.KEYBOARD,
-      VirtualDeviceType.MOUSE,
-    ):
-      raise ValueError(f"Unsupported virtual device type: {device_type}")
-    device = _WinVirtualDevice(
-      name=name, device_type=device_type, touch_device=touch_device
-    )
-    logging.debug(
-      "Initialized Windows virtual %s '%s'", device_type.value, name
-    )
-    self._devices[name] = device
-    return device
-
-  def _get_device(self, name: str) -> _WinVirtualDevice:
-    if device := self._devices.get(name):
-      return device
-    if device_config := self._DEFAULT_DEVICES.get(name):
-      logging.warning(
-        "Lazily initializing virtual device '%s' during test execution. "
-        "Consider defining virtual devices in ActionRunnerConfig so they "
-        "are initialized during test setup.",
-        name,
-      )
-      self._setup_devices((device_config,))
-      return self._devices[name]
-    raise RuntimeError(
-      f"Virtual device '{name}' was not initialized. "
-      "Call setup_virtual_devices() first."
+    return _WinVirtualDevice(
+      name=device_config.name,
+      device_type=device_type,
+      touch_device=touch_device,
     )
 
-  def inject_input_events(
-    self, device_name: str, events: Iterable[InputEvent]
-  ) -> None:
-    """Injects events in order, honoring WaitEvent delays.
+  @override
+  def _destroy_device(self, device: _WinVirtualDevice) -> None:
+    if touch_device := device.touch_device:
+      self._api.destroy_touch_device(touch_device)
 
-    Blocks until all events have been injected plus a short drain buffer.
-    """
-    device = self._get_device(device_name)
-    try:
-      injected = self._inject_events(device, events)
-    finally:
-      self._release_touch_contacts(device)
-    if injected:
-      self._sleep(INPUT_DRAIN_BUFFER.total_seconds())
+  @override
+  def _keepalive_interval(self, device: _WinVirtualDevice) -> float:
+    # Windows cancels touch contacts that are not updated regularly.
+    if device.contacts:
+      return TOUCH_KEEPALIVE_INTERVAL.total_seconds()
+    return 0
 
-  def _inject_events(
-    self, device: _WinVirtualDevice, events: Iterable[InputEvent]
-  ) -> bool:
-    deadline = self._monotonic()
-    injected = False
-    for event in events:
-      if isinstance(event, WaitEvent):
-        deadline += event.duration.total_seconds()
-        continue
-      self._wait_until(deadline, device)
-      self._inject_event(device, event)
-      injected = True
-    self._wait_until(deadline, device)
-    return injected
+  @override
+  def _keepalive(self, device: _WinVirtualDevice) -> None:
+    self._inject_touch_frame(device, self._touch_update_frame(device))
 
-  def _wait_until(self, deadline: float, device: _WinVirtualDevice) -> None:
-    # Sleep against an absolute deadline so that per-event injection costs do
-    # not accumulate as timing drift over long event sequences.
-    while (remaining := deadline - self._monotonic()) > 0:
-      if not device.contacts:
-        self._sleep(remaining)
-        return
-      keepalive = TOUCH_KEEPALIVE_INTERVAL.total_seconds()
-      if remaining <= keepalive:
-        self._sleep(remaining)
-        return
-      self._sleep(keepalive)
-      self._inject_touch_frame(device, self._touch_update_frame(device))
-
-  def _release_touch_contacts(self, device: _WinVirtualDevice) -> None:
+  @override
+  def _end_sequence(self, device: _WinVirtualDevice) -> None:
     """Lifts contacts that are still held after a sequence or an error.
 
     Contacts are not kept alive between sequences, Windows would cancel them,
@@ -608,8 +519,8 @@ class WinInputInjector:
     finally:
       device.contacts.clear()
 
+  @override
   def _inject_event(self, device: _WinVirtualDevice, event: InputEvent) -> None:
-    self._check_device_type(device, event)
     match event:
       case KeyEvent():
         self._inject_key(event)
@@ -621,19 +532,6 @@ class WinInputInjector:
         self._inject_touch(device, event)
       case _:
         raise ValueError(f"Unsupported event type: {type(event).__name__}")
-
-  def _check_device_type(
-    self, device: _WinVirtualDevice, event: InputEvent
-  ) -> None:
-    try:
-      device_type = self._EVENT_DEVICE_TYPES[type(event)]
-    except KeyError as e:
-      raise ValueError(f"Unsupported event type: {type(event).__name__}") from e
-    if device.device_type != device_type:
-      raise ValueError(
-        f"Cannot inject {type(event).__name__} on {device.device_type.value} "
-        f"device '{device.name}', expected a {device_type.value} device."
-      )
 
   def _inject_key(self, event: KeyEvent) -> None:
     try:

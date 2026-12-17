@@ -2,10 +2,14 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from immutabledict import immutabledict
 
+from crossbench.action_runner.input_events import (
+  EVENT_INPUT_SOURCES,
+  InputEvent,
+)
 from crossbench.action_runner.virtual_device.keyboard import (
   KeyboardVirtualDeviceConfig,
 )
@@ -21,6 +25,11 @@ from crossbench.action_runner.virtual_device.virtual_device_config import (
 )
 from crossbench.benchmarks.loading.input_source import InputSource
 
+if TYPE_CHECKING:
+  from crossbench.action_runner.virtual_device.virtual_device_type import (
+    VirtualDeviceType,
+  )
+
 DEFAULT_VIRTUAL_DEVICES: Final[
   immutabledict[InputSource, VirtualDeviceConfig]
 ] = immutabledict(
@@ -34,6 +43,15 @@ DEFAULT_VIRTUAL_DEVICES: Final[
     InputSource.MOUSE: MouseVirtualDeviceConfig(
       name=MouseVirtualDeviceConfig.default_name()
     ),
+  }
+)
+
+EVENT_DEVICE_TYPES: Final[
+  immutabledict[type[InputEvent], VirtualDeviceType]
+] = immutabledict(
+  {
+    event_cls: DEFAULT_VIRTUAL_DEVICES[source].device_type
+    for event_cls, source in EVENT_INPUT_SOURCES.items()
   }
 )
 
