@@ -446,6 +446,19 @@ class SecretsConfigTestCase(BaseConfigTestCase):
     self.assertTrue(re.match(r"user\d@user.com", cycled_account.username))
     self.assertEqual(cycled_account.password, "password")
 
+  def test_cycled_account_end_is_inclusive(self):
+    seen = {
+      CycledUsernamePassword.create(
+        username="user%d@user.com",
+        password="password",
+        use_range=True,
+        start=4,
+        end=5,
+      ).username
+      for _ in range(100)
+    }
+    self.assertEqual(seen, {"user4@user.com", "user5@user.com"})
+
   def test_cycled_account_immutability_and_dataclass_fields(self):
     cycled_account = CycledUsernamePassword.parse(
       {
@@ -458,7 +471,7 @@ class SecretsConfigTestCase(BaseConfigTestCase):
     )
 
     self.assertEqual(cycled_account.password, "secret_password")
-    self.assertTrue(re.match(r"user1\d@user.com", cycled_account.username))
+    self.assertTrue(re.match(r"user(1\d|20)@user.com", cycled_account.username))
 
     # Validate complete serialization and metadata preservation.
     serialized_dict = dataclasses.asdict(cycled_account)
@@ -510,7 +523,7 @@ class SecretsConfigTestCase(BaseConfigTestCase):
     )
 
     self.assertTrue(
-      re.match(r"googler1\d{2}@google.com", google_account.username)
+      re.match(r"googler(1\d{2}|200)@google.com", google_account.username)
     )
     self.assertEqual(google_account.password, "secret_google_password")
 
@@ -558,7 +571,7 @@ class SecretsConfigTestCase(BaseConfigTestCase):
         "account_util_apk": gcs_uri,
       }
     )
-    self.assertEqual(google_cycled.username, "user4@test.com")
+    self.assertIn(google_cycled.username, ("user4@test.com", "user5@test.com"))
     self.assertEqual(google_cycled.account_util_apk, gcs_uri)
 
     with self.assertRaises(argparse.ArgumentTypeError):

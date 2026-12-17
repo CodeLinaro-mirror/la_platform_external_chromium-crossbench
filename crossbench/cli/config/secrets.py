@@ -304,7 +304,7 @@ class CycledUsernamePassword(UsernamePassword):
           "is enabled."
         )
 
-      account_selection = secrets.randbelow(end - start) + start
+      account_selection = secrets.randbelow(end - start + 1) + start
       username = username % account_selection
 
     return cls(username=username, password=password, **kwargs)
