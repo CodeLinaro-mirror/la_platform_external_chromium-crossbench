@@ -805,6 +805,7 @@ class MockMacOSInputApi(MacOSInputApi):
   def __init__(self) -> None:
     self.keyboard_events: Final[list[tuple[int, bool, int]]] = []
     self.mouse_events: Final[list[tuple[int, float, float, int, int]]] = []
+    self.scroll_events: Final[list[tuple[int, int, int, int]]] = []
 
   @override
   def post_keyboard_event(
@@ -831,6 +832,12 @@ class MockMacOSInputApi(MacOSInputApi):
   @override
   def cursor_position(self) -> CGPoint:
     return CGPoint(0.0, 0.0)
+
+  @override
+  def post_scroll_wheel_event(
+    self, dx_points: int, dy_points: int, phase: int, flags: int
+  ) -> None:
+    self.scroll_events.append((dx_points, dy_points, phase, flags))
 
 
 class MacOsMockPlatform(PosixMockPlatformMixin, MacOSPlatform):

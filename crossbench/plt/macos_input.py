@@ -8,6 +8,9 @@ Translates crossbench InputEvents into native macOS CoreGraphics events:
                     CGEventPost(kCGHIDEventTap).
 - MouseMoveEvent /
   MouseButtonEvent: CGEventCreateMouseEvent() + CGEventPost(kCGHIDEventTap).
+- TouchEvent:       Stationary taps map to native mouse clicks; moving swipes
+                    map to continuous pixel scroll wheel events via
+                    CGEventCreateScrollWheelEvent2().
 
 Unlike JS-dispatched events, these go through the macOS HID event tap pipeline,
 so the browser records them like real user input (e.g. EventLatency metrics).
@@ -18,14 +21,15 @@ crossbench.
 """
 
 import abc
+import collections
 import ctypes
+import dataclasses
 import logging
 import sys
 import time
 from typing import (
   TYPE_CHECKING,
   Callable,
-  ClassVar,
   Final,
   Sequence,
   override,
@@ -40,9 +44,7 @@ from crossbench.action_runner.input_events import (
   KeyEvent,
   MouseButtonEvent,
   MouseMoveEvent,
-)
-from crossbench.action_runner.virtual_device.virtual_device_type import (
-  VirtualDeviceType,
+  TouchEvent,
 )
 from crossbench.plt.desktop_input import (
   DesktopInputInjector,
@@ -103,12 +105,30 @@ CG_MOUSE_BUTTON_LEFT: Final[int] = 0
 CG_MOUSE_BUTTON_RIGHT: Final[int] = 1
 CG_MOUSE_BUTTON_CENTER: Final[int] = 2
 
+# CGScrollEventUnit (<CoreGraphics/CGEventTypes.h>)
+CG_SCROLL_EVENT_UNIT_PIXEL: Final[int] = 0
+SCROLL_WHEEL_COUNT: Final[int] = 2
+
+# kCGScrollWheelEventScrollPhase (CGEventField) and its CGScrollPhase values
+# (<CoreGraphics/CGEventTypes.h>).
+CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: Final[int] = 99
+CG_SCROLL_PHASE_BEGAN: Final[int] = 1
+CG_SCROLL_PHASE_CHANGED: Final[int] = 2
+CG_SCROLL_PHASE_ENDED: Final[int] = 4
+CG_SCROLL_PHASE_CANCELLED: Final[int] = 8
+
 # CGEventFlags (<CoreGraphics/CGEventTypes.h>)
 CG_EVENT_FLAG_ALPHA_SHIFT: Final[int] = 0x00010000
 CG_EVENT_FLAG_SHIFT: Final[int] = 0x00020000
 CG_EVENT_FLAG_CONTROL: Final[int] = 0x00040000
 CG_EVENT_FLAG_ALTERNATE: Final[int] = 0x00080000
 CG_EVENT_FLAG_COMMAND: Final[int] = 0x00100000
+
+TOUCH_EMULATION_WARNING: Final[str] = (
+  "macOS has no touchscreen input: touch taps are injected as mouse clicks "
+  "and touch swipes as scroll wheel events, so touch-specific metrics are "
+  "not recorded."
+)
 
 # W3C KeyboardEvent.code -> macOS virtual key code (CGKeyCode).
 # See <Carbon/HIToolbox/Events.h> (kVK_ANSI_* and layout-independent kVK_*).
@@ -268,6 +288,15 @@ class MacOSInputApi(abc.ABC):
   def is_accessibility_trusted(self) -> bool:
     pass
 
+  @abc.abstractmethod
+  def post_scroll_wheel_event(
+    self, dx_points: int, dy_points: int, phase: int, flags: int
+  ) -> None:
+    """Posts a continuous scroll event.
+
+    kCGScrollEventUnitPixel deltas are in display points, like event positions.
+    """
+
 
 class CtypesMacOSInputApi(MacOSInputApi):
   """MacOSInputApi implementation calling CoreGraphics through ctypes."""
@@ -338,13 +367,39 @@ class CtypesMacOSInputApi(MacOSInputApi):
     cf.CFRelease.restype = None
     self._app_services.AXIsProcessTrusted.argtypes = []
     self._app_services.AXIsProcessTrusted.restype = ctypes.c_bool
+    # Use the non-variadic CGEventCreateScrollWheelEvent2 rather than the C
+    # variadic CGEventCreateScrollWheelEvent so ctypes passes wheel deltas
+    # using the standard fixed-argument ABI on Apple Silicon (arm64).
+    cg.CGEventCreateScrollWheelEvent2.argtypes = [
+      ctypes.c_void_p,
+      ctypes.c_uint32,
+      ctypes.c_uint32,
+      ctypes.c_int32,
+      ctypes.c_int32,
+      ctypes.c_int32,
+    ]
+    cg.CGEventCreateScrollWheelEvent2.restype = ctypes.c_void_p
+    cg.CGEventSetIntegerValueField.argtypes = [
+      ctypes.c_void_p,
+      ctypes.c_uint32,
+      ctypes.c_int64,
+    ]
+    cg.CGEventSetIntegerValueField.restype = None
 
   def _post_and_release(
-    self, event: int, flags: int, flags_changed: bool = False
+    self,
+    event: int,
+    flags: int,
+    flags_changed: bool = False,
+    scroll_phase: int = 0,
   ) -> None:
     try:
       if flags_changed:
         self._cg.CGEventSetType(event, CG_EVENT_FLAGS_CHANGED)
+      if scroll_phase:
+        self._cg.CGEventSetIntegerValueField(
+          event, CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE, scroll_phase
+        )
       self._cg.CGEventSetFlags(event, flags)
       self._cg.CGEventPost(CG_HID_EVENT_TAP, event)
     finally:
@@ -409,13 +464,41 @@ class CtypesMacOSInputApi(MacOSInputApi):
       return 1.0
     return float(pixel_width) / float(point_width)
 
+  @override
+  def post_scroll_wheel_event(
+    self, dx_points: int, dy_points: int, phase: int, flags: int
+  ) -> None:
+    # In CoreGraphics, wheel1 is vertical (dy) and wheel2 is horizontal (dx).
+    event = self._cg.CGEventCreateScrollWheelEvent2(
+      self._source,
+      CG_SCROLL_EVENT_UNIT_PIXEL,
+      SCROLL_WHEEL_COUNT,
+      dy_points,
+      dx_points,
+      0,
+    )
+    if not event:
+      raise RuntimeError("CGEventCreateScrollWheelEvent2 failed.")
+    self._post_and_release(event, flags, scroll_phase=phase)
 
-class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
+
+@dataclasses.dataclass
+class _TouchContact:
+  point_x: int
+  point_y: int
+  is_swipe: bool
+  # Whether a swipe already posted a scroll event (its phase began).
+  scrolling: bool = False
+
+
+@dataclasses.dataclass
+class _MacOSVirtualDevice(DesktopVirtualDevice):
+  # The active touch contact (only used for touchscreens).
+  touch: _TouchContact | None = None
+
+
+class MacOSInputInjector(DesktopInputInjector[_MacOSVirtualDevice]):
   """Injects crossbench InputEvents as native macOS CoreGraphics input."""
-
-  _SUPPORTED_DEVICE_TYPES: ClassVar[frozenset[VirtualDeviceType]] = frozenset(
-    (VirtualDeviceType.KEYBOARD, VirtualDeviceType.MOUSE)
-  )
 
   def __init__(
     self,
@@ -432,6 +515,9 @@ class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
     self._pressed_buttons: Final[set[ButtonClick]] = set()
     # Unknown until the first move: clicks before it use the real cursor.
     self._cursor_position: CGPoint | None = None
+    # Whether each touch stroke of the current sequence is a swipe, in order.
+    self._swipe_strokes: collections.deque[bool] = collections.deque()
+    self._warned_touch_emulation: bool = False
 
   @override
   def teardown_virtual_devices(self) -> None:
@@ -441,8 +527,11 @@ class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
 
   @override
   def _inject_events(
-    self, device: DesktopVirtualDevice, events: Sequence[InputEvent]
+    self, device: _MacOSVirtualDevice, events: Sequence[InputEvent]
   ) -> bool:
+    self._swipe_strokes = collections.deque(
+      self._classify_touch_strokes(events)
+    )
     try:
       return super()._inject_events(device, events)
     except BaseException:
@@ -486,17 +575,72 @@ class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
   @override
   def _create_device(
     self, device_config: VirtualDeviceConfig
-  ) -> DesktopVirtualDevice:
-    # CoreGraphics posts global events, no per-device state is needed.
-    return DesktopVirtualDevice(
+  ) -> _MacOSVirtualDevice:
+    # CoreGraphics posts global events, only touch contacts are tracked.
+    return _MacOSVirtualDevice(
       name=device_config.name, device_type=device_config.device_type
     )
 
   @override
+  def _end_sequence(self, device: _MacOSVirtualDevice) -> None:
+    """Lifts a touch contact that is still held after a sequence or an error.
+
+    A leftover contact would otherwise turn later taps into moves and keep the
+    left mouse button of a tap pressed.
+    """
+    if not (contact := device.touch):
+      return
+    logging.warning(
+      "Releasing the touch contact still held on '%s'.", device.name
+    )
+    device.touch = None
+    flags = self._modifier_flags
+    try:
+      if contact.is_swipe:
+        self._end_swipe(contact, CG_SCROLL_PHASE_CANCELLED, flags)
+        return
+      self._api.post_mouse_event(
+        CG_EVENT_LEFT_MOUSE_UP,
+        self._current_cursor_position(),
+        CG_MOUSE_BUTTON_LEFT,
+        flags,
+      )
+    except RuntimeError as e:
+      logging.warning("Could not release the touch contact: %s", e)
+
+  def _classify_touch_strokes(self, events: Sequence[InputEvent]) -> list[bool]:
+    """Returns whether each touch stroke in events is a swipe.
+
+    Taps become mouse clicks and swipes become scroll wheel events, so the
+    kind of a stroke must be known when its first touch down is injected.
+    """
+    strokes: list[bool] = []
+    touching = False
+    for index, event in enumerate(events):
+      if not isinstance(event, TouchEvent):
+        continue
+      if event.slot != 0:
+        raise ValueError(
+          f"Touch slot {event.slot} is not supported: macOS touch emulation "
+          "supports a single touch contact (slot 0)."
+        )
+      if event.is_down and not touching:
+        strokes.append(self._is_swipe_stroke(events, index, event.position))
+      touching = event.is_down
+    if strokes:
+      self._warn_touch_emulation()
+    return strokes
+
+  def _warn_touch_emulation(self) -> None:
+    if self._warned_touch_emulation:
+      return
+    self._warned_touch_emulation = True
+    logging.warning(TOUCH_EMULATION_WARNING)
+
+  @override
   def _inject_event(
-    self, device: DesktopVirtualDevice, event: InputEvent
+    self, device: _MacOSVirtualDevice, event: InputEvent
   ) -> None:
-    del device
     match event:
       case KeyEvent():
         self._inject_key(event)
@@ -504,6 +648,8 @@ class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
         self._inject_mouse_move(event)
       case MouseButtonEvent():
         self._inject_mouse_button(event)
+      case TouchEvent():
+        self._inject_touch(device, event)
       case _:
         raise ValueError(f"Unsupported event type: {type(event).__name__}")
 
@@ -574,3 +720,92 @@ class MacOSInputInjector(DesktopInputInjector[DesktopVirtualDevice]):
     if position := self._cursor_position:
       return position
     return self._api.cursor_position()
+
+  def _is_swipe_stroke(
+    self, events: Sequence[InputEvent], start_index: int, start_pos: Point
+  ) -> bool:
+    # Compare display points, rounded like _inject_touch_down(): on Retina a
+    # one-pixel move is no move, and as a swipe it would post nothing.
+    start_point = self._rounded_point(start_pos)
+    for future_event in events[start_index + 1 :]:
+      if not isinstance(future_event, TouchEvent):
+        continue
+      if self._rounded_point(future_event.position) != start_point:
+        return True
+      if not future_event.is_down:
+        return False
+    return False
+
+  def _inject_touch(
+    self, device: _MacOSVirtualDevice, event: TouchEvent
+  ) -> None:
+    cg_point = self._to_cg_point(event.position)
+    if event.is_down:
+      self._inject_touch_down(device, cg_point)
+      return
+    self._inject_touch_up(device, cg_point)
+
+  def _inject_touch_down(
+    self, device: _MacOSVirtualDevice, cg_point: CGPoint
+  ) -> None:
+    point_x = round(cg_point.x)
+    point_y = round(cg_point.y)
+    flags = self._modifier_flags
+    if contact := device.touch:
+      dx = point_x - contact.point_x
+      dy = point_y - contact.point_y
+      contact.point_x = point_x
+      contact.point_y = point_y
+      if contact.is_swipe and (dx != 0 or dy != 0):
+        self._scroll(contact, dx, dy, flags)
+      return
+    is_swipe = self._swipe_strokes.popleft()
+    self._cursor_position = cg_point
+    self._api.post_mouse_event(
+      CG_EVENT_MOUSE_MOVED, cg_point, CG_MOUSE_BUTTON_LEFT, flags
+    )
+    if not is_swipe:
+      self._api.post_mouse_event(
+        CG_EVENT_LEFT_MOUSE_DOWN, cg_point, CG_MOUSE_BUTTON_LEFT, flags
+      )
+    # Only track the contact once the mouse is down, so that a failed down
+    # doesn't lead to a mouse up in _end_sequence().
+    device.touch = _TouchContact(point_x, point_y, is_swipe)
+
+  def _inject_touch_up(
+    self, device: _MacOSVirtualDevice, cg_point: CGPoint
+  ) -> None:
+    if not (contact := device.touch):
+      raise ValueError("Touch released but not down.")
+    device.touch = None
+    flags = self._modifier_flags
+    if contact.is_swipe:
+      dx = round(cg_point.x) - contact.point_x
+      dy = round(cg_point.y) - contact.point_y
+      if dx != 0 or dy != 0:
+        self._scroll(contact, dx, dy, flags)
+      self._end_swipe(contact, CG_SCROLL_PHASE_ENDED, flags)
+      return
+    self._cursor_position = cg_point
+    self._api.post_mouse_event(
+      CG_EVENT_LEFT_MOUSE_UP, cg_point, CG_MOUSE_BUTTON_LEFT, flags
+    )
+
+  def _rounded_point(self, position: Point) -> tuple[int, int]:
+    cg_point = self._to_cg_point(position)
+    return round(cg_point.x), round(cg_point.y)
+
+  def _scroll(
+    self, contact: _TouchContact, dx: int, dy: int, flags: int
+  ) -> None:
+    # Scroll phases let Chrome end the scroll gesture when the touch lifts,
+    # rather than after an idle timeout.
+    phase = (
+      CG_SCROLL_PHASE_CHANGED if contact.scrolling else CG_SCROLL_PHASE_BEGAN
+    )
+    self._api.post_scroll_wheel_event(dx, dy, phase, flags)
+    contact.scrolling = True
+
+  def _end_swipe(self, contact: _TouchContact, phase: int, flags: int) -> None:
+    if contact.scrolling:
+      self._api.post_scroll_wheel_event(0, 0, phase, flags)

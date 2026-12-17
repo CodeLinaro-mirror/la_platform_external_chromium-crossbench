@@ -54,14 +54,12 @@ class TestDesktopLoading:
   ) -> bool:
     if platform.is_linux or platform.is_android or platform.is_chromeos:
       return True
-    if platform.is_win:
+    if platform.is_win or platform.is_macos:
       return input_source in (
         InputSource.KEYBOARD,
         InputSource.MOUSE,
         InputSource.TOUCH,
       )
-    if platform.is_macos:
-      return input_source in (InputSource.KEYBOARD, InputSource.MOUSE)
     return False
 
   def focus_text_input_action(

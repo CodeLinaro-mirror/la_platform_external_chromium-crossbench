@@ -15,6 +15,7 @@ from crossbench.action_runner.input_events import (
   KeyEvent,
   MouseButtonEvent,
   MouseMoveEvent,
+  TouchEvent,
   WaitEvent,
 )
 from crossbench.action_runner.keyboard_layout import (
@@ -53,8 +54,16 @@ from crossbench.plt.macos_input import (
   CG_MOUSE_BUTTON_CENTER,
   CG_MOUSE_BUTTON_LEFT,
   CG_MOUSE_BUTTON_RIGHT,
+  CG_SCROLL_EVENT_UNIT_PIXEL,
+  CG_SCROLL_PHASE_BEGAN,
+  CG_SCROLL_PHASE_CANCELLED,
+  CG_SCROLL_PHASE_CHANGED,
+  CG_SCROLL_PHASE_ENDED,
+  CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE,
   CORE_FOUNDATION_PATH,
   CORE_GRAPHICS_PATH,
+  SCROLL_WHEEL_COUNT,
+  TOUCH_EMULATION_WARNING,
   W3C_TO_MAC_VK,
   CGPoint,
   CtypesMacOSInputApi,
@@ -81,7 +90,15 @@ class RecordedMouse:
   flags: int
 
 
-type RecordedEvent = RecordedKey | RecordedMouse
+@dataclasses.dataclass(frozen=True)
+class RecordedScroll:
+  dx: int
+  dy: int
+  phase: int
+  flags: int
+
+
+type RecordedEvent = RecordedKey | RecordedMouse | RecordedScroll
 
 
 class FakeMacOSInputApi(MacOSInputApi):
@@ -119,6 +136,12 @@ class FakeMacOSInputApi(MacOSInputApi):
   def cursor_position(self) -> CGPoint:
     return self.cursor
 
+  @override
+  def post_scroll_wheel_event(
+    self, dx_points: int, dy_points: int, phase: int, flags: int
+  ) -> None:
+    self.events.append(RecordedScroll(dx_points, dy_points, phase, flags))
+
 
 class FakeClock:
   def __init__(self) -> None:
@@ -146,12 +169,13 @@ class MacOSInputInjectorTestCase(unittest.TestCase):
       (
         KeyboardVirtualDeviceConfig(name="keyboard"),
         MouseVirtualDeviceConfig(name="mouse"),
+        TouchscreenVirtualDeviceConfig(name="touch"),
       )
     )
 
   def test_setup_is_idempotent(self):
     self.injector.setup_virtual_devices(
-      (KeyboardVirtualDeviceConfig(name="keyboard"),)
+      (TouchscreenVirtualDeviceConfig(name="touch"),)
     )
     self.injector.inject_input_events(
       "keyboard", (KeyEvent("KeyA", is_down=True),)
@@ -162,7 +186,7 @@ class MacOSInputInjectorTestCase(unittest.TestCase):
     self.injector.teardown_virtual_devices()
     with self.assertRaisesRegex(RuntimeError, "not initialized"):
       self.injector.inject_input_events(
-        "keyboard", (KeyEvent("KeyA", is_down=True),)
+        "touch", (TouchEvent(Point(1, 1), is_down=True),)
       )
 
   def test_key(self):
@@ -314,13 +338,117 @@ class MacOSInputInjectorTestCase(unittest.TestCase):
       ],
     )
 
+  def test_touch_tap(self):
+    self.injector.inject_input_events(
+      "touch",
+      (
+        TouchEvent(Point(20, 40), is_down=True),
+        TouchEvent(Point(20, 40), is_down=False),
+      ),
+    )
+    self.assertListEqual(
+      self.api.events,
+      [
+        RecordedMouse(
+          CG_EVENT_MOUSE_MOVED, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedMouse(
+          CG_EVENT_LEFT_MOUSE_DOWN, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedMouse(
+          CG_EVENT_LEFT_MOUSE_UP, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+      ],
+    )
+
+  def test_touch_swipe_scroll(self):
+    self.injector.inject_input_events(
+      "touch",
+      (
+        TouchEvent(Point(20, 200), is_down=True),
+        TouchEvent(Point(20, 100), is_down=True),
+        TouchEvent(Point(20, 0), is_down=True),
+        TouchEvent(Point(20, 0), is_down=False),
+      ),
+    )
+    self.assertListEqual(
+      self.api.events,
+      [
+        RecordedMouse(
+          CG_EVENT_MOUSE_MOVED, 10.0, 100.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedScroll(0, -50, CG_SCROLL_PHASE_BEGAN, 0),
+        RecordedScroll(0, -50, CG_SCROLL_PHASE_CHANGED, 0),
+        RecordedScroll(0, 0, CG_SCROLL_PHASE_ENDED, 0),
+      ],
+    )
+
+  def test_touch_two_event_swipe(self):
+    self.injector.inject_input_events(
+      "touch",
+      (
+        TouchEvent(Point(20, 200), is_down=True),
+        TouchEvent(Point(60, 100), is_down=False),
+      ),
+    )
+    self.assertListEqual(
+      self.api.events,
+      [
+        RecordedMouse(
+          CG_EVENT_MOUSE_MOVED, 10.0, 100.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedScroll(20, -50, CG_SCROLL_PHASE_BEGAN, 0),
+        RecordedScroll(0, 0, CG_SCROLL_PHASE_ENDED, 0),
+      ],
+    )
+
+  def test_touch_secondary_slot_not_supported(self):
+    with self.assertRaisesRegex(ValueError, "slot 1 is not supported"):
+      self.injector.inject_input_events(
+        "touch",
+        (
+          TouchEvent(Point(20, 100), is_down=True, slot=0),
+          TouchEvent(Point(80, 100), is_down=True, slot=1),
+        ),
+      )
+    # The sequence is rejected before anything is injected.
+    self.assertListEqual(self.api.events, [])
+
+  def test_touch_emulation_warns_once(self):
+    tap = (
+      TouchEvent(Point(20, 40), is_down=True),
+      TouchEvent(Point(20, 40), is_down=False),
+    )
+    with self.assertLogs(level="WARNING") as logs:
+      self.injector.inject_input_events("touch", tap)
+      self.injector.inject_input_events("touch", tap)
+    self.assertListEqual(
+      logs.output, [f"WARNING:root:{TOUCH_EMULATION_WARNING}"]
+    )
+
+  def test_touch_release_without_down(self):
+    with self.assertRaisesRegex(ValueError, "released but not down"):
+      self.injector.inject_input_events(
+        "touch", (TouchEvent(Point(1, 1), is_down=False),)
+      )
+
+  def test_touch_on_keyboard_device(self):
+    with self.assertRaisesRegex(ValueError, "touchscreen"):
+      self.injector.inject_input_events(
+        "keyboard", (TouchEvent(Point(1, 1), is_down=True),)
+      )
+
   def test_lazy_default_device(self):
     with self.assertLogs(level="WARNING") as logs:
       self.injector.inject_input_events(
-        "default_keyboard", (KeyEvent("KeyA", is_down=True),)
+        "default_touchscreen",
+        (
+          TouchEvent(Point(2, 4), is_down=True),
+          TouchEvent(Point(2, 4), is_down=False),
+        ),
       )
     self.assertIn("Lazily initializing", logs.output[0])
-    self.assertEqual(len(self.api.events), 1)
+    self.assertEqual(len(self.api.events), 3)
 
   def test_missing_accessibility_permission(self):
     with self.assertRaisesRegex(PermissionError, "Accessibility"):
@@ -354,11 +482,122 @@ class MacOSInputInjectorTestCase(unittest.TestCase):
       )
     self.assertListEqual(self.api.events, [])
 
-  def test_unsupported_device_type(self):
-    with self.assertRaisesRegex(ValueError, "Unsupported virtual device"):
-      self.injector.setup_virtual_devices(
-        (TouchscreenVirtualDeviceConfig(name="touch"),)
+  def test_touch_tap_without_release(self):
+    with self.assertLogs(level="WARNING") as logs:
+      self.injector.inject_input_events(
+        "touch", (TouchEvent(Point(20, 40), is_down=True),)
       )
+    self.assertIn("Releasing the touch contact", "\n".join(logs.output))
+    self.assertEqual(
+      self.api.events[-1],
+      RecordedMouse(
+        CG_EVENT_LEFT_MOUSE_UP, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+      ),
+    )
+    # The next tap starts a new contact instead of moving the old one.
+    self.injector.inject_input_events(
+      "touch",
+      (
+        TouchEvent(Point(60, 80), is_down=True),
+        TouchEvent(Point(60, 80), is_down=False),
+      ),
+    )
+    self.assertEqual(
+      self.api.events[-2],
+      RecordedMouse(
+        CG_EVENT_LEFT_MOUSE_DOWN, 30.0, 40.0, CG_MOUSE_BUTTON_LEFT, 0
+      ),
+    )
+
+  def test_touch_released_after_failure(self):
+    events = (
+      TouchEvent(Point(20, 40), is_down=True),
+      TouchEvent(Point(20, 40), is_down=False),
+    )
+    with (
+      mock.patch.object(
+        self.injector,
+        "_inject_event",
+        wraps=self.injector._inject_event,
+        side_effect=(mock.DEFAULT, RuntimeError("injection failed")),
+      ),
+      self.assertLogs(level="WARNING"),
+      self.assertRaisesRegex(RuntimeError, "injection failed"),
+    ):
+      self.injector.inject_input_events("touch", events)
+    self.assertEqual(
+      self.api.events[-1],
+      RecordedMouse(
+        CG_EVENT_LEFT_MOUSE_UP, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+      ),
+    )
+
+  def test_swipe_without_release_posts_no_click(self):
+    with self.assertLogs(level="WARNING"):
+      self.injector.inject_input_events(
+        "touch",
+        (
+          TouchEvent(Point(20, 40), is_down=True),
+          TouchEvent(Point(20, 140), is_down=True),
+        ),
+      )
+    clicks = [
+      event
+      for event in self.api.events
+      if isinstance(event, RecordedMouse)
+      and event.event_type != CG_EVENT_MOUSE_MOVED
+    ]
+    self.assertListEqual(clicks, [])
+    self.assertEqual(
+      self.api.events[-1], RecordedScroll(0, 0, CG_SCROLL_PHASE_CANCELLED, 0)
+    )
+
+  def test_retina_one_pixel_move_is_a_tap(self):
+    self.injector.inject_input_events(
+      "touch",
+      (
+        TouchEvent(Point(20, 40), is_down=True),
+        TouchEvent(Point(21, 40), is_down=False),
+      ),
+    )
+    self.assertListEqual(
+      self.api.events,
+      [
+        RecordedMouse(
+          CG_EVENT_MOUSE_MOVED, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedMouse(
+          CG_EVENT_LEFT_MOUSE_DOWN, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+        RecordedMouse(
+          CG_EVENT_LEFT_MOUSE_UP, 10.5, 20.0, CG_MOUSE_BUTTON_LEFT, 0
+        ),
+      ],
+    )
+
+  def test_failed_touch_down_posts_no_mouse_up(self):
+    with (
+      mock.patch.object(
+        self.api,
+        "post_mouse_event",
+        wraps=self.api.post_mouse_event,
+        side_effect=(mock.DEFAULT, RuntimeError("down failed")),
+      ),
+      self.assertRaisesRegex(RuntimeError, "down failed"),
+    ):
+      self.injector.inject_input_events(
+        "touch",
+        (
+          TouchEvent(Point(20, 40), is_down=True),
+          TouchEvent(Point(20, 40), is_down=False),
+        ),
+      )
+    self.assertListEqual(
+      self.api.events,
+      [
+        RecordedMouse(CG_EVENT_MOUSE_MOVED, 10.0, 20.0, CG_MOUSE_BUTTON_LEFT, 0)
+      ],
+    )
 
   def test_unknown_device(self):
     with self.assertRaisesRegex(RuntimeError, "not initialized"):
@@ -627,6 +866,25 @@ class CtypesMacOSInputApiTestCase(unittest.TestCase):
     self.assertAlmostEqual(api.backing_scale_factor(), 1.0)
     self.cg.CGDisplayModeRelease.assert_called_with(556)
 
+  def test_post_scroll_wheel_event_success_and_error(self):
+    api = CtypesMacOSInputApi()
+    self.cg.CGEventCreateScrollWheelEvent2.return_value = 1003
+    api.post_scroll_wheel_event(10, -40, CG_SCROLL_PHASE_BEGAN, 0)
+    self.cg.CGEventCreateScrollWheelEvent2.assert_called_once_with(
+      900, CG_SCROLL_EVENT_UNIT_PIXEL, SCROLL_WHEEL_COUNT, -40, 10, 0
+    )
+    self.cg.CGEventSetIntegerValueField.assert_called_once_with(
+      1003, CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE, CG_SCROLL_PHASE_BEGAN
+    )
+    self.cg.CGEventPost.assert_called_once_with(CG_HID_EVENT_TAP, 1003)
+    self.cf.CFRelease.assert_called_once_with(1003)
+
+    self.cg.CGEventCreateScrollWheelEvent2.return_value = 0
+    with self.assertRaisesRegex(
+      RuntimeError, "CGEventCreateScrollWheelEvent2 failed"
+    ):
+      api.post_scroll_wheel_event(10, -40, CG_SCROLL_PHASE_BEGAN, 0)
+
 
 class MacOSPlatformInputTestCase(unittest.TestCase):
   @override
@@ -651,16 +909,16 @@ class MacOSPlatformInputTestCase(unittest.TestCase):
 
   def test_inject_input_events(self):
     self.platform.setup_virtual_devices(
-      (KeyboardVirtualDeviceConfig(name="keyboard"),)
+      (TouchscreenVirtualDeviceConfig(name="touch"),)
     )
     self.platform.inject_input_events(
-      "keyboard",
+      "touch",
       (
-        KeyEvent("KeyA", is_down=True),
-        KeyEvent("KeyA", is_down=False),
+        TouchEvent(Point(6, 8), is_down=True),
+        TouchEvent(Point(6, 8), is_down=False),
       ),
     )
-    self.assertEqual(len(self.api.events), 2)
+    self.assertEqual(len(self.api.events), 3)
     self.platform.teardown_virtual_devices()
     self.create_api.assert_called_once()
 
