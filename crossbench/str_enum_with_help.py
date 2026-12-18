@@ -37,3 +37,6 @@ class StrEnumWithHelp(StrEnumWithHelpData, enum.Enum):
   def __str__(self) -> str:
     assert isinstance(self.value, str)
     return self.value
+
+  def to_json(self) -> str:
+    return str(self)

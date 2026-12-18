@@ -6,6 +6,7 @@ import argparse
 import dataclasses
 import logging
 import re
+import urllib.parse
 from typing import TYPE_CHECKING, Final, Self, override
 
 from immutabledict import immutabledict
@@ -27,6 +28,7 @@ from crossbench.plt.pyodide_adb import PyodideAndroidAdbPlatform
 
 if TYPE_CHECKING:
   from crossbench.plt.ios import IOSDeviceInfo
+  from crossbench.types import JsonDict
 
 
 class AmbiguousDriverIdentifier(argparse.ArgumentTypeError):
@@ -69,6 +71,9 @@ class DriverConfig(ConfigObject):
     # Variant: $PATH handled in parse_any_path
     if cls.is_path_like(value):
       raise argparse.ArgumentTypeError(f"Driver path does not exist: {value!r}")
+    # Variant: $DRIVER_TYPE:$TARGET (e.g. adb:192.168.0.5:5555, cros:my-dut:22)
+    if candidate := cls._try_parse_prefixed_str(value):
+      return candidate
     # Variant: $DRIVER_TYPE
     try:
       driver_type = BrowserDriverType.parse(value)
@@ -81,6 +86,64 @@ class DriverConfig(ConfigObject):
         logging.debug("Parsing short inline driver config failed: %s", e)
         raise original_error from e
     return cls(driver_type)
+
+  @classmethod
+  def _try_parse_prefixed_str(cls, value: str) -> Self | None:
+    prefix, sep, target = value.partition(":")
+    if not prefix or not sep:
+      return None
+    try:
+      driver_type = BrowserDriverType.parse(prefix)
+    except argparse.ArgumentTypeError:
+      return None
+    if driver_type.is_android or driver_type.is_ios:
+      if not target:
+        raise argparse.ArgumentTypeError(f"Missing target after '{prefix}:'")
+      return cls(driver_type, device_id=target)
+    if driver_type in (
+      BrowserDriverType.CHROMEOS_SSH,
+      BrowserDriverType.LINUX_SSH,
+    ):
+      if not target:
+        raise argparse.ArgumentTypeError(f"Missing target after '{prefix}:'")
+      return cls._parse_ssh_target(driver_type, target)
+    raise argparse.ArgumentTypeError(
+      f"Driver type {prefix!r} does not accept a target suffix: {value!r}"
+    )
+
+  @classmethod
+  def _parse_ssh_target(
+    cls,
+    driver_type: BrowserDriverType,
+    target: str,
+  ) -> Self:
+    parsed = urllib.parse.urlparse(f"ssh://{target}")
+    if not parsed.hostname or parsed.path or parsed.query or parsed.fragment:
+      raise argparse.ArgumentTypeError(
+        f"Invalid SSH target {target!r}: expected [user@]host[:port]"
+      )
+    try:
+      raw_port = parsed.port
+    except ValueError as e:
+      raise argparse.ArgumentTypeError(
+        f"Invalid SSH port in target {target!r}"
+      ) from e
+    ssh_port = (
+      NumberParser.port_number(raw_port, "ssh port")
+      if raw_port is not None
+      else 22
+    )
+    ssh_user = parsed.username or "root"
+    return cls(
+      driver_type,
+      settings=immutabledict(
+        {
+          "host": parsed.hostname,
+          "ssh_port": ssh_port,
+          "ssh_user": ssh_user,
+        }
+      ),
+    )
 
   @classmethod
   def parse_path_like(
@@ -231,7 +294,21 @@ class DriverConfig(ConfigObject):
       raise ValueError(
         f"settings must be hashable but got: {self.settings}"
       ) from e
-    self.validate()
+    super().__post_init__()
+
+  def to_json(self) -> JsonDict:
+    result: JsonDict = {"type": self.driver_type.to_json()}
+    if self.path is not None:
+      result["path"] = str(self.path)
+    if self.device_id is not None:
+      result["device_id"] = self.device_id
+    if self.adb_bin is not None:
+      result["adb_bin"] = str(self.adb_bin)
+    if self.bundletool is not None:
+      result["bundletool"] = str(self.bundletool)
+    if self.settings is not None:
+      result["settings"] = dict(self.settings)
+    return result
 
   @property
   def is_remote(self) -> bool:

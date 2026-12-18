@@ -11,24 +11,24 @@ from crossbench.str_enum_with_help import StrEnumWithHelp
 
 @enum.unique
 class BrowserDriverType(StrEnumWithHelp):
-  WEB_DRIVER = ("WebDriver", "Use Selenium with webdriver, for local runs.")
-  APPLE_SCRIPT = ("AppleScript", "Use AppleScript, for local macOS runs only")
+  WEB_DRIVER = ("webdriver", "Use Selenium with webdriver, for local runs.")
+  APPLE_SCRIPT = ("applescript", "Use AppleScript, for local macOS runs only")
   ANDROID = (
-    "Android",
+    "adb",
     "Use Webdriver for android. Allows to specify additional settings",
   )
   ANDROID_CDP = (
-    "Android CDP",
+    "android-cdp",
     "Use Chrome DevTools Protocol over ADB directly without ChromeDriver",
   )
-  IOS = ("iOS", "Use safaridriver on iOS")
-  IOS_WDA = ("iOS WDA", "Use WebDriverAgent on iOS")
+  IOS = ("ios", "Use safaridriver on iOS")
+  IOS_WDA = ("ios-wda", "Use WebDriverAgent on iOS")
   LINUX_SSH = (
-    "Remote Linux",
+    "ssh",
     "Use remote webdriver and execute commands via SSH",
   )
   CHROMEOS_SSH = (
-    "Remote ChromeOS",
+    "chromeos-ssh",
     "Use remote ChromeDriver and execute commands via SSH",
   )
 
@@ -58,7 +58,7 @@ class BrowserDriverType(StrEnumWithHelp):
       return BrowserDriverType.IOS
     if identifier == "ssh":
       return BrowserDriverType.LINUX_SSH
-    if identifier == "chromeos-ssh":
+    if identifier in ("chromeos-ssh", "cros"):
       return BrowserDriverType.CHROMEOS_SSH
     raise argparse.ArgumentTypeError(f"Unknown driver type: {value!r}")
 

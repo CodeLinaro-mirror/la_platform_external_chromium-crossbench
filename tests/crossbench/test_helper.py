@@ -348,6 +348,10 @@ class StrEnumWithHelpTestCase(unittest.TestCase):
     self.assertEqual(str(self.TestEnum.A), "a")
     self.assertEqual(str(self.TestEnum.B), "b")
 
+  def test_to_json(self):
+    self.assertEqual(self.TestEnum.A.to_json(), "a")
+    self.assertEqual(self.TestEnum.B.to_json(), "b")
+
   def test_list(self):
     self.assertEqual(len(self.TestEnum), 2)
     self.assertSequenceEqual(

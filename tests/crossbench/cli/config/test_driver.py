@@ -345,6 +345,166 @@ class DriverConfigTestCase(BaseConfigTestCase):
       )
     self.assertIn("bypass_oobe", str(cm.exception))
 
+  def test_to_json_roundtrip(self) -> None:
+    default_cfg = DriverConfig.default()
+    self.assertEqual(default_cfg.driver_type, BrowserDriverType.WEB_DRIVER)
+    self.assertEqual(default_cfg.to_json(), {"type": "webdriver"})
+    self.assertEqual(DriverConfig.parse(default_cfg.to_json()), default_cfg)
+
+    chromedriver_path = (self.out_dir / "chromedriver").resolve()
+    self.fs.create_file(chromedriver_path, contents="binary data")
+    with_path = DriverConfig.parse({"path": str(chromedriver_path)})
+    self.assertEqual(
+      with_path.to_json(),
+      {"type": "webdriver", "path": str(chromedriver_path)},
+    )
+    self.assertEqual(DriverConfig.parse(with_path.to_json()), with_path)
+
+    self.platform.sh_results = [ADB_DEVICES_OUTPUT, ADB_DEVICES_OUTPUT]
+    with_settings = DriverConfig.parse(
+      {
+        "type": "adb",
+        "device_id": "0a388e93",
+        "settings": {"bypass_oobe": False},
+      }
+    )
+    self.assertEqual(
+      with_settings.to_json(),
+      {
+        "type": "adb",
+        "device_id": "0a388e93",
+        "settings": {"bypass_oobe": False},
+      },
+    )
+    self.assertEqual(DriverConfig.parse(with_settings.to_json()), with_settings)
+
+  def test_parse_prefixed_adb_and_cdp(self) -> None:
+    self.platform.sh_results = [ADB_DEVICES_OUTPUT, ADB_DEVICES_OUTPUT]
+    usb = DriverConfig.parse("adb:0a388e93")
+    self.assertEqual(usb.driver_type, BrowserDriverType.ANDROID)
+    self.assertEqual(usb.device_id, "0a388e93")
+    self.assertEqual(usb.to_json(), {"type": "adb", "device_id": "0a388e93"})
+    self.assertEqual(DriverConfig.parse(usb.to_json()), usb)
+
+    tcp = DriverConfig.parse("adb:192.168.0.5:5555")
+    self.assertEqual(tcp.driver_type, BrowserDriverType.ANDROID)
+    self.assertEqual(tcp.device_id, "192.168.0.5:5555")
+    self.assertEqual(
+      tcp.to_json(), {"type": "adb", "device_id": "192.168.0.5:5555"}
+    )
+    self.assertEqual(DriverConfig.parse(tcp.to_json()), tcp)
+
+    self.platform.sh_results = [ADB_DEVICES_OUTPUT, ADB_DEVICES_OUTPUT]
+    cdp = DriverConfig.parse("cdp:0a388e93")
+    self.assertEqual(cdp.driver_type, BrowserDriverType.ANDROID_CDP)
+    self.assertEqual(cdp.device_id, "0a388e93")
+    self.assertEqual(
+      cdp.to_json(), {"type": "android-cdp", "device_id": "0a388e93"}
+    )
+    self.assertEqual(DriverConfig.parse(cdp.to_json()), cdp)
+
+  def test_parse_prefixed_ios(self) -> None:
+    with mock.patch(
+      "crossbench.cli.config.driver.ios_devices",
+      return_value=IOS_DEVICES_SINGLE_OUTPUT,
+    ):
+      config = DriverConfig.parse("ios:00001111-11AA22BB33DD")
+      self.assertEqual(config.driver_type, BrowserDriverType.IOS)
+      self.assertEqual(config.device_id, "00001111-11AA22BB33DD")
+      self.assertEqual(
+        config.to_json(),
+        {"type": "ios", "device_id": "00001111-11AA22BB33DD"},
+      )
+      self.assertEqual(DriverConfig.parse(config.to_json()), config)
+
+  def test_parse_prefixed_ssh(self) -> None:
+    config = DriverConfig.parse("ssh:user@linux-box:2222")
+    self.assertEqual(config.driver_type, BrowserDriverType.LINUX_SSH)
+    self.assertEqual(
+      config.to_json(),
+      {
+        "type": "ssh",
+        "settings": {
+          "host": "linux-box",
+          "ssh_port": 2222,
+          "ssh_user": "user",
+        },
+      },
+    )
+    self.assertEqual(DriverConfig.parse(config.to_json()), config)
+
+  def test_parse_prefixed_chromeos_ssh(self) -> None:
+    for _ in range(2):
+      self.platform.expect_sh(
+        "ssh",
+        *ChromeOsSshPlatform.SSH_OPTIONS,
+        "-p",
+        "22",
+        "root@my-cros-dut",
+        f"'[' -e {ChromeOsSshPlatform.AUTOLOGIN_PATH} ']'",
+      )
+    config = DriverConfig.parse("cros:my-cros-dut")
+    self.assertEqual(config.driver_type, BrowserDriverType.CHROMEOS_SSH)
+    self.assertEqual(
+      config.to_json(),
+      {
+        "type": "chromeos-ssh",
+        "settings": {
+          "host": "my-cros-dut",
+          "ssh_port": 22,
+          "ssh_user": "root",
+        },
+      },
+    )
+    self.assertEqual(DriverConfig.parse(config.to_json()), config)
+
+    for _ in range(2):
+      self.platform.expect_sh(
+        "ssh",
+        *ChromeOsSshPlatform.SSH_OPTIONS,
+        "-p",
+        "2222",
+        "chronos@192.168.1.5",
+        f"'[' -e {ChromeOsSshPlatform.AUTOLOGIN_PATH} ']'",
+      )
+    custom = DriverConfig.parse("chromeos-ssh:chronos@192.168.1.5:2222")
+    self.assertEqual(custom.driver_type, BrowserDriverType.CHROMEOS_SSH)
+    self.assertEqual(
+      custom.to_json(),
+      {
+        "type": "chromeos-ssh",
+        "settings": {
+          "host": "192.168.1.5",
+          "ssh_port": 2222,
+          "ssh_user": "chronos",
+        },
+      },
+    )
+    self.assertEqual(DriverConfig.parse(custom.to_json()), custom)
+
+  def test_parse_prefixed_empty_target(self) -> None:
+    for prefix in ("cros", "adb", "ios", "ssh", "cdp"):
+      with self.subTest(prefix=prefix):
+        with self.assertRaisesRegex(
+          argparse.ArgumentTypeError, f"Missing target after '{prefix}:'"
+        ):
+          DriverConfig.parse_str(f"{prefix}:")
+
+  def test_parse_prefixed_invalid_targets(self) -> None:
+    for invalid in (
+      ":foo",
+      "webdriver:",
+      "webdriver:foo",
+      "cros:my-dut/path",
+      "cros:my-dut:abc",
+      "cros:my-dut:0",
+      "cros:my-dut:65536",
+      "ssh:my-dut:99999",
+    ):
+      with self.subTest(invalid=invalid):
+        with self.assertRaises(argparse.ArgumentTypeError):
+          DriverConfig.parse_str(invalid)
+
 
 if __name__ == "__main__":
   test_helper.run_pytest(__file__)

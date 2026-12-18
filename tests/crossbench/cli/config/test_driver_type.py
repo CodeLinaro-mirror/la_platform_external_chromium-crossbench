@@ -37,6 +37,7 @@ class BrowserDriverTypeTestCase(unittest.TestCase):
       "wda": BrowserDriverType.IOS_WDA,
       "ssh": BrowserDriverType.LINUX_SSH,
       "chromeos-ssh": BrowserDriverType.CHROMEOS_SSH,
+      "cros": BrowserDriverType.CHROMEOS_SSH,
     }
     for value, result in test_data.items():
       self.assertEqual(BrowserDriverType.parse(value), result)
@@ -44,6 +45,12 @@ class BrowserDriverTypeTestCase(unittest.TestCase):
   def test_parse_enum(self):
     for driver_type in BrowserDriverType:
       self.assertEqual(BrowserDriverType.parse(driver_type), driver_type)
+
+  def test_to_json_roundtrip(self):
+    for driver_type in BrowserDriverType:
+      self.assertEqual(
+        BrowserDriverType.parse(driver_type.to_json()), driver_type
+      )
 
   def test_is_remote_browser_generic(self):
     for driver_type in BrowserDriverType:
