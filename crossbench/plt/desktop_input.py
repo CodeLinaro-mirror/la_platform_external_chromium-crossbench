@@ -19,18 +19,14 @@ from typing import (
   ClassVar,
   Final,
   Iterable,
-  Mapping,
   Sequence,
 )
-
-from immutabledict import immutabledict
 
 from crossbench.action_runner.input_events import (
   InputEvent,
   WaitEvent,
 )
 from crossbench.action_runner.virtual_device.all import (
-  DEFAULT_VIRTUAL_DEVICES,
   EVENT_DEVICE_TYPES,
 )
 from crossbench.action_runner.virtual_device.virtual_device_type import (
@@ -42,8 +38,6 @@ if TYPE_CHECKING:
   from crossbench.action_runner.virtual_device.virtual_device_config import (
     VirtualDeviceConfig,
   )
-
-type SetupDevicesCallback = Callable[[tuple[VirtualDeviceConfig, ...]], None]
 
 
 @dataclasses.dataclass
@@ -57,9 +51,6 @@ class DesktopInputInjector[DesktopVirtualDeviceT: DesktopVirtualDevice](
 ):
   """Injects crossbench InputEvents as native OS input."""
 
-  _DEFAULT_DEVICES: ClassVar[Mapping[str, VirtualDeviceConfig]] = immutabledict(
-    {device.name: device for device in DEFAULT_VIRTUAL_DEVICES.values()}
-  )
   _SUPPORTED_DEVICE_TYPES: ClassVar[frozenset[VirtualDeviceType]] = frozenset(
     (
       VirtualDeviceType.KEYBOARD,
@@ -72,15 +63,9 @@ class DesktopInputInjector[DesktopVirtualDeviceT: DesktopVirtualDevice](
     self,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.perf_counter,
-    setup_devices: SetupDevicesCallback | None = None,
   ) -> None:
     self._sleep: Final[Callable[[float], None]] = sleep
     self._monotonic: Final[Callable[[], float]] = monotonic
-    # Lazily created default devices are set up through the platform, so that
-    # Platform.virtual_devices also lists them.
-    self._setup_devices: Final[SetupDevicesCallback] = (
-      setup_devices or self.setup_virtual_devices
-    )
     self._devices: Final[dict[str, DesktopVirtualDeviceT]] = {}
 
   def setup_virtual_devices(
@@ -100,12 +85,6 @@ class DesktopInputInjector[DesktopVirtualDeviceT: DesktopVirtualDevice](
     name = device_config.name
     device_type = device_config.device_type
     if device := self._devices.get(name):
-      if device.device_type != device_type:
-        raise ValueError(
-          f"Virtual device '{name}' is already set up as a "
-          f"{device.device_type.value}, cannot set it up as a "
-          f"{device_type.value}."
-        )
       return device
     if device_type not in self._SUPPORTED_DEVICE_TYPES:
       raise ValueError(f"Unsupported virtual device type: {device_type}")
@@ -126,15 +105,6 @@ class DesktopInputInjector[DesktopVirtualDeviceT: DesktopVirtualDevice](
   def _get_device(self, name: str) -> DesktopVirtualDeviceT:
     if device := self._devices.get(name):
       return device
-    if device_config := self._DEFAULT_DEVICES.get(name):
-      logging.warning(
-        "Lazily initializing virtual device '%s' during test execution. "
-        "Consider defining virtual devices in ActionRunnerConfig so they "
-        "are initialized during test setup.",
-        name,
-      )
-      self._setup_devices((device_config,))
-      return self._devices[name]
     raise RuntimeError(
       f"Virtual device '{name}' was not initialized. "
       "Call setup_virtual_devices() first."

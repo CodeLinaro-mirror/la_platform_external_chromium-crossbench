@@ -49,7 +49,6 @@ from crossbench.action_runner.input_events import (
 from crossbench.plt.desktop_input import (
   DesktopInputInjector,
   DesktopVirtualDevice,
-  SetupDevicesCallback,
 )
 
 if TYPE_CHECKING:
@@ -505,9 +504,8 @@ class MacOSInputInjector(DesktopInputInjector[_MacOSVirtualDevice]):
     api: MacOSInputApi,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.perf_counter,
-    setup_devices: SetupDevicesCallback | None = None,
   ) -> None:
-    super().__init__(sleep, monotonic, setup_devices)
+    super().__init__(sleep, monotonic)
     if not api.is_accessibility_trusted():
       raise PermissionError(ACCESSIBILITY_PERMISSION_ERROR)
     self._api: Final[MacOSInputApi] = api

@@ -44,6 +44,7 @@ import psutil
 
 from crossbench import __version__, parse
 from crossbench import path as pth
+from crossbench.action_runner.virtual_device.all import DEFAULT_VIRTUAL_DEVICES
 from crossbench.helper import wait
 from crossbench.helper.size import Size
 from crossbench.parse import NumberParser, ObjectParser
@@ -192,11 +193,63 @@ class Platform(abc.ABC):
   def setup_virtual_devices(
     self, virtual_devices: tuple[VirtualDeviceConfig, ...]
   ) -> None:
+    # Validate all devices before creating any. A device that is already set
+    # up can only be set up again with the same config.
+    new_devices: dict[str, VirtualDeviceConfig] = {}
     for device in virtual_devices:
+      if existing := (
+        new_devices.get(device.name)
+        or self._virtual_device_configs.get(device.name)
+      ):
+        self._check_same_virtual_device(existing, device)
+        continue
+      new_devices[device.name] = device
+    # Record each device as soon as it exists, so that a later failure leaves
+    # virtual_devices in sync with the created devices.
+    for device in new_devices.values():
+      self._setup_virtual_device(device)
       self._virtual_device_configs[device.name] = device
+
+  def _setup_virtual_device(self, device: VirtualDeviceConfig) -> None:
+    """Creates a virtual device that is not set up yet."""
+    del device
+
+  def _check_same_virtual_device(
+    self, existing: VirtualDeviceConfig, device: VirtualDeviceConfig
+  ) -> None:
+    if existing != device:
+      raise ValueError(
+        f"Virtual device '{device.name}' is already set up as {existing}, "
+        f"cannot set it up again as {device}."
+      )
 
   def teardown_virtual_devices(self) -> None:
     self._virtual_device_configs.clear()
+
+  def _get_or_setup_virtual_device(
+    self, device_name: str
+  ) -> VirtualDeviceConfig:
+    """Returns the config of a set up device.
+
+    Default devices are set up on first use, so that page configs can use
+    them without declaring them.
+    """
+    if device_config := self._virtual_device_configs.get(device_name):
+      return device_config
+    for default_device in DEFAULT_VIRTUAL_DEVICES.values():
+      if default_device.name == device_name:
+        logging.warning(
+          "Lazily initializing virtual device '%s' during test execution. "
+          "Consider defining virtual devices in ActionRunnerConfig so they "
+          "are initialized during test setup.",
+          device_name,
+        )
+        self.setup_virtual_devices((default_device,))
+        return default_device
+    raise RuntimeError(
+      f"Virtual device '{device_name}' was not initialized. "
+      "Call setup_virtual_devices() first."
+    )
 
   def assert_is_local(self) -> None:
     if self.is_local:

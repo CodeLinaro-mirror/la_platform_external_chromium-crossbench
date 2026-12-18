@@ -438,38 +438,9 @@ class MacOSInputInjectorTestCase(unittest.TestCase):
         "keyboard", (TouchEvent(Point(1, 1), is_down=True),)
       )
 
-  def test_lazy_default_device(self):
-    with self.assertLogs(level="WARNING") as logs:
-      self.injector.inject_input_events(
-        "default_touchscreen",
-        (
-          TouchEvent(Point(2, 4), is_down=True),
-          TouchEvent(Point(2, 4), is_down=False),
-        ),
-      )
-    self.assertIn("Lazily initializing", logs.output[0])
-    self.assertEqual(len(self.api.events), 3)
-
   def test_missing_accessibility_permission(self):
     with self.assertRaisesRegex(PermissionError, "Accessibility"):
       MacOSInputInjector(FakeMacOSInputApi(trusted=False))
-
-  def test_lazy_default_device_uses_setup_callback(self):
-    setup_devices = mock.Mock()
-    injector = MacOSInputInjector(
-      self.api,
-      sleep=self.clock.sleep,
-      monotonic=self.clock.monotonic,
-      setup_devices=setup_devices,
-    )
-    setup_devices.side_effect = injector.setup_virtual_devices
-    with self.assertLogs(level="WARNING"):
-      injector.inject_input_events(
-        "default_mouse", (MouseMoveEvent(Point(1, 1)),)
-      )
-    setup_devices.assert_called_once()
-    (configs,) = setup_devices.call_args.args
-    self.assertEqual([config.name for config in configs], ["default_mouse"])
 
   def test_device_type_mismatch(self):
     with self.assertRaisesRegex(ValueError, "expected a mouse device"):

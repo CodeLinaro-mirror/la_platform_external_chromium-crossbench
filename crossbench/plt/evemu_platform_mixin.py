@@ -21,7 +21,6 @@ from crossbench.action_runner.input_events import (
   TouchEvent,
   WaitEvent,
 )
-from crossbench.action_runner.virtual_device.all import DEFAULT_VIRTUAL_DEVICES
 from crossbench.action_runner.virtual_device.pointing import (
   PointingVirtualDeviceConfig,
 )
@@ -262,25 +261,20 @@ class EvemuPlatformMixin(Platform, metaclass=abc.ABCMeta):
     pass
 
   @override
-  def setup_virtual_devices(
-    self, virtual_devices: tuple[VirtualDeviceConfig, ...]
-  ) -> None:
-    for device_config in virtual_devices:
-      if device_config.device_type == VirtualDeviceType.KEYBOARD:
-        self._init_virtual_keyboard(device_config.name)
-      elif device_config.device_type == VirtualDeviceType.TOUCHSCREEN:
-        assert isinstance(device_config, PointingVirtualDeviceConfig)
-        self._init_pointing_virtual_device(
-          device_config, _EVEMU_TOUCHSCREEN_HEADER
-        )
-      elif device_config.device_type == VirtualDeviceType.MOUSE:
-        assert isinstance(device_config, PointingVirtualDeviceConfig)
-        self._init_pointing_virtual_device(device_config, _EVEMU_MOUSE_HEADER)
-      else:
+  def _setup_virtual_device(self, device: VirtualDeviceConfig) -> None:
+    match device.device_type:
+      case VirtualDeviceType.KEYBOARD:
+        self._init_virtual_keyboard(device.name)
+      case VirtualDeviceType.TOUCHSCREEN:
+        assert isinstance(device, PointingVirtualDeviceConfig)
+        self._init_pointing_virtual_device(device, _EVEMU_TOUCHSCREEN_HEADER)
+      case VirtualDeviceType.MOUSE:
+        assert isinstance(device, PointingVirtualDeviceConfig)
+        self._init_pointing_virtual_device(device, _EVEMU_MOUSE_HEADER)
+      case _:
         raise ValueError(
-          f"Unsupported virtual device type: {device_config.device_type}"
+          f"Unsupported virtual device type: {device.device_type}"
         )
-    super().setup_virtual_devices(virtual_devices)
 
   def _stop_process(self, proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
@@ -368,24 +362,6 @@ class EvemuPlatformMixin(Platform, metaclass=abc.ABCMeta):
         f"(exit code: {exit_code}):\n{script}"
       ) from e
 
-  def _get_or_init_virtual_device(self, device_name: str) -> VirtualDeviceState:
-    if state := self._virtual_devices.get(device_name):
-      return state
-    for default_device in DEFAULT_VIRTUAL_DEVICES.values():
-      if default_device.name == device_name:
-        logging.warning(
-          "Lazily initializing virtual device '%s' during test execution. "
-          "Consider defining virtual devices in ActionRunnerConfig so they "
-          "are initialized during test setup.",
-          device_name,
-        )
-        self.setup_virtual_devices((default_device,))
-        return self._virtual_devices[device_name]
-    raise RuntimeError(
-      f"Virtual device '{device_name}' was not initialized. "
-      "Call setup_virtual_devices() first."
-    )
-
   def inject_input_events(
     self, device_name: str, events: Iterable[InputEvent]
   ) -> None:
@@ -397,7 +373,8 @@ class EvemuPlatformMixin(Platform, metaclass=abc.ABCMeta):
     and applies a drain buffer to ensure all dispatched events finish
     processing.
     """
-    state = self._get_or_init_virtual_device(device_name)
+    self._get_or_setup_virtual_device(device_name)
+    state = self._virtual_devices[device_name]
     if state.start_time is not None:
       # Wall-clock mode (e.g. Android `uinput -`): pad injections with a lead
       # buffer so timestamps are in the future relative to the device playback

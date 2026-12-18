@@ -747,6 +747,9 @@ class AndroidAdbMockPlatformTest(BaseAndroidAdbMockPlatformTestCase):
     mock_proc.poll.return_value = None
     mock_proc.stdin = mock.MagicMock()
     self.platform._virtual_devices["kb1"] = VirtualDeviceState(mock_proc)
+    self.platform._virtual_device_configs["kb1"] = KeyboardVirtualDeviceConfig(
+      name="kb1"
+    )
 
     with (
       self.patch_getprop(AndroidAdbPlatform.MIN_UINPUT_SDK_VERSION),

@@ -27,6 +27,9 @@ from crossbench.action_runner.virtual_device.mouse import (
 from crossbench.action_runner.virtual_device.touchscreen import (
   TouchscreenVirtualDeviceConfig,
 )
+from crossbench.action_runner.virtual_device.virtual_device_type import (
+  VirtualDeviceType,
+)
 from crossbench.benchmarks.loading.point import Point
 from crossbench.plt.base import INPUT_DRAIN_BUFFER
 from crossbench.plt.win import WinPlatform
@@ -636,36 +639,6 @@ class WinInputInjectorTestCase(unittest.TestCase):
       )
     self.assertListEqual(self.api.inputs, [])
 
-  def test_lazy_default_device(self):
-    with self.assertLogs(level="WARNING") as logs:
-      self.injector.inject_input_events(
-        "default_touchscreen",
-        (
-          TouchEvent(Point(1, 1), is_down=True),
-          TouchEvent(Point(1, 1), is_down=False),
-        ),
-      )
-    self.assertIn("Lazily initializing", logs.output[0])
-    self.assertListEqual(self.api.created_devices, [100, 101])
-    self.assertEqual(len(self.api.touch_frames), 2)
-
-  def test_lazy_default_device_uses_setup_callback(self):
-    setup_devices = mock.Mock()
-    injector = WinInputInjector(
-      self.api,
-      sleep=self.clock.sleep,
-      monotonic=self.clock.monotonic,
-      setup_devices=setup_devices,
-    )
-    setup_devices.side_effect = injector.setup_virtual_devices
-    with self.assertLogs(level="WARNING"):
-      injector.inject_input_events(
-        "default_mouse", (MouseMoveEvent(Point(1, 1)),)
-      )
-    setup_devices.assert_called_once()
-    (configs,) = setup_devices.call_args.args
-    self.assertEqual([config.name for config in configs], ["default_mouse"])
-
   def test_unknown_device(self):
     with self.assertRaisesRegex(RuntimeError, "not initialized"):
       self.injector.inject_input_events(
@@ -938,6 +911,20 @@ class WinPlatformInputTestCase(unittest.TestCase):
         "default_keyboard", (KeyEvent("KeyA", is_down=True),)
       )
     self.assertIn("default_keyboard", self.platform.virtual_devices)
+
+  def test_setup_same_name_different_type(self):
+    self.platform.setup_virtual_devices(
+      (KeyboardVirtualDeviceConfig(name="device"),)
+    )
+    with self.assertRaisesRegex(ValueError, "already set up"):
+      self.platform.setup_virtual_devices(
+        (TouchscreenVirtualDeviceConfig(name="device"),)
+      )
+    self.assertListEqual(self.api.created_devices, [])
+    self.assertEqual(
+      self.platform.virtual_devices["device"].device_type,
+      VirtualDeviceType.KEYBOARD,
+    )
 
 
 if __name__ == "__main__":

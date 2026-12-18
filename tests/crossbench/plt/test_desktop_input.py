@@ -16,9 +16,6 @@ from crossbench.action_runner.input_events import (
 from crossbench.action_runner.virtual_device.keyboard import (
   KeyboardVirtualDeviceConfig,
 )
-from crossbench.action_runner.virtual_device.mouse import (
-  MouseVirtualDeviceConfig,
-)
 from crossbench.benchmarks.loading.point import Point
 from crossbench.plt.base import INPUT_DRAIN_BUFFER
 from crossbench.plt.desktop_input import (
@@ -179,13 +176,6 @@ class DesktopInputInjectorTestCase(unittest.TestCase):
         (mock.Mock(spec=KeyEvent),),
       )
     self.assertListEqual(self.injector.injected, [])
-
-  def test_setup_same_name_different_type(self) -> None:
-    with self.assertRaisesRegex(ValueError, "already set up as a keyboard"):
-      self.injector.setup_virtual_devices(
-        (MouseVirtualDeviceConfig(name="keyboard"),)
-      )
-    self.assertListEqual(self.injector.created, ["keyboard"])
 
   def test_device_type_checked_before_injecting(self) -> None:
     with self.assertRaisesRegex(ValueError, "Cannot inject MouseMoveEvent"):

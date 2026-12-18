@@ -57,7 +57,6 @@ from crossbench.action_runner.virtual_device.virtual_device_type import (
 from crossbench.plt.desktop_input import (
   DesktopInputInjector,
   DesktopVirtualDevice,
-  SetupDevicesCallback,
 )
 
 if TYPE_CHECKING:
@@ -459,9 +458,8 @@ class WinInputInjector(DesktopInputInjector[_WinVirtualDevice]):
     api: Win32InputApi,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.perf_counter,
-    setup_devices: SetupDevicesCallback | None = None,
   ) -> None:
-    super().__init__(sleep, monotonic, setup_devices)
+    super().__init__(sleep, monotonic)
     self._api: Final[Win32InputApi] = api
 
   @override

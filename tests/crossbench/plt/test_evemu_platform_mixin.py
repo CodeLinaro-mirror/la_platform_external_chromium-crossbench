@@ -6,7 +6,7 @@ import datetime as dt
 import subprocess
 import time
 import unittest
-from typing import TYPE_CHECKING, override
+from typing import override
 from unittest import mock
 
 from crossbench.action_runner.action.enums import ButtonClick
@@ -30,6 +30,9 @@ from crossbench.action_runner.virtual_device.touchscreen import (
 from crossbench.action_runner.virtual_device.virtual_device_config import (
   VirtualDeviceConfig,
 )
+from crossbench.action_runner.virtual_device.virtual_device_type import (
+  VirtualDeviceType,
+)
 from crossbench.benchmarks.loading.point import Point
 from crossbench.plt.display_info import DisplayResolution
 from crossbench.plt.evemu_platform_mixin import (
@@ -41,11 +44,6 @@ from crossbench.plt.evemu_platform_mixin import (
 )
 from tests import test_helper
 from tests.crossbench.mock_helper import LinuxMockPlatform
-
-if TYPE_CHECKING:
-  from crossbench.action_runner.virtual_device.virtual_device_type import (
-    VirtualDeviceType,
-  )
 
 
 class MockEvemuPlatform(LinuxMockPlatform):
@@ -604,6 +602,53 @@ class EvemuPlatformMixinTestCase(unittest.TestCase):
       ["custom_kb", "default_touchscreen"],
     )
     self.assertEqual(len(platform.popen_calls), 2)
+
+  def test_setup_same_name_different_type_raises(self) -> None:
+    platform = MockEvemuPlatform()
+    platform.setup_virtual_devices((KeyboardVirtualDeviceConfig(name="dev"),))
+    with self.assertRaisesRegex(ValueError, "already set up"):
+      platform.setup_virtual_devices(
+        (TouchscreenVirtualDeviceConfig(name="dev", width=100, height=100),)
+      )
+    self.assertEqual(len(platform.popen_calls), 1)
+    self.assertEqual(
+      platform.virtual_devices["dev"].device_type, VirtualDeviceType.KEYBOARD
+    )
+
+  def test_setup_same_name_twice_in_one_call_raises(self) -> None:
+    platform = MockEvemuPlatform()
+    with self.assertRaisesRegex(ValueError, "already set up"):
+      platform.setup_virtual_devices(
+        (
+          KeyboardVirtualDeviceConfig(name="dev"),
+          TouchscreenVirtualDeviceConfig(name="dev", width=100, height=100),
+        )
+      )
+    self.assertEqual(len(platform.popen_calls), 0)
+    self.assertDictEqual(dict(platform.virtual_devices), {})
+
+  def test_setup_same_name_different_config_raises(self) -> None:
+    platform = MockEvemuPlatform()
+    mouse = MouseVirtualDeviceConfig(name="mouse", width=100, height=100)
+    platform.setup_virtual_devices((mouse,))
+    platform.setup_virtual_devices((mouse,))
+    with self.assertRaisesRegex(ValueError, "already set up"):
+      platform.setup_virtual_devices(
+        (MouseVirtualDeviceConfig(name="mouse", width=200, height=100),)
+      )
+    self.assertEqual(len(platform.popen_calls), 1)
+    self.assertIs(platform.virtual_devices["mouse"], mouse)
+
+  def test_setup_failure_keeps_created_devices_listed(self) -> None:
+    platform = MockEvemuPlatform()
+    keyboard = KeyboardVirtualDeviceConfig(name="kb")
+    unsupported_config = mock.MagicMock(spec=VirtualDeviceConfig)
+    unsupported_config.device_type = "unsupported_device_type"
+    unsupported_config.name = "other"
+    with self.assertRaisesRegex(ValueError, "Unsupported virtual device type"):
+      platform.setup_virtual_devices((keyboard, unsupported_config))
+    self.assertListEqual(list(platform._virtual_devices), ["kb"])
+    self.assertDictEqual(dict(platform.virtual_devices), {"kb": keyboard})
 
   def test_inject_uninitialized_custom_device_raises(self) -> None:
     platform = MockEvemuPlatform()

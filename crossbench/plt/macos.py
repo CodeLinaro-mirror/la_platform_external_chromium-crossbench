@@ -118,17 +118,12 @@ class MacOSPlatform(PosixPlatform):
       self._macos_input_injector = MacOSInputInjector(
         self._create_macos_input_api(),
         sleep=self.sleep,
-        setup_devices=self.setup_virtual_devices,
       )
     return self._macos_input_injector
 
   @override
-  def setup_virtual_devices(
-    self, virtual_devices: tuple[VirtualDeviceConfig, ...]
-  ) -> None:
-    if virtual_devices:
-      self._input_injector().setup_virtual_devices(virtual_devices)
-    super().setup_virtual_devices(virtual_devices)
+  def _setup_virtual_device(self, device: VirtualDeviceConfig) -> None:
+    self._input_injector().setup_virtual_devices((device,))
 
   @override
   def teardown_virtual_devices(self) -> None:
@@ -141,6 +136,7 @@ class MacOSPlatform(PosixPlatform):
   def inject_input_events(
     self, device_name: str, events: Iterable[InputEvent]
   ) -> None:
+    self._get_or_setup_virtual_device(device_name)
     self._input_injector().inject_input_events(device_name, events)
 
   @property
